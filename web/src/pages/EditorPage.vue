@@ -186,7 +186,7 @@ import { planRevertSession } from '../editor/revert'
 import { readSeenVersion, shouldShowTour, TOUR_STEPS, tourEndpointsReady } from '../editor/tour'
 import { startFeatureTour, TOUR_POPOVER_CONTENT_SELECTOR, type TourDriverHandle } from '../editor/tourDriver'
 import { startAgentTools } from '../editor/webmcp'
-import type { AgentToolsHandle } from '../editor/webmcp'
+import type { AgentToolsHandle, SaveTemplateOutcome } from '../editor/webmcp'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import DataSourceDrawer from '../components/DataSourceDrawer.vue'
 import FlowChainDrawer from '../components/FlowChainDrawer.vue'
@@ -600,14 +600,22 @@ const editor = new EditorSession({
     uploadHandler: uploadAssetToServer,
 })
 
-// 智能体工具面（spec 0001 实现决策 1，工单 0001）：挂载即经桥整批注册给浏览器
-// 智能体（document.modelContext，Chrome/Edge OT|flag）。不支持环境零注册（空
-// 句柄、无智能体入口），注册失败整批回滚后记因不阻断编辑器；UI 与工具同一
-// EditorSession（UI 同源）。卸载时 stop 注销并摘除 docVersion 镜像（见 onBeforeUnmount）。
-const agentTools: Promise<AgentToolsHandle | null> = startAgentTools(editor).catch((error: unknown) => {
-    console.error('[webmcp] 智能体工具面注册失败（已整批回滚）', error)
-    return null
-})
+// 智能体工具面（spec 0001 实现决策 1，工单 0001/0005）：挂载延至首份文档打开
+//（openPageDocument 收口，mountAgentToolsOnce 一次性守卫）——条件化注册按挂载时
+// 文档态裁剪清单（FR-8：无打开模板不注册 save_template；注册动作仍整批，FR-1 不
+// 变），保存编排注入 = 宿主既有 runDocumentSave 全量 PUT 通道（工单 0005）。不
+// 支持环境零注册（空句柄、无智能体入口），注册失败整批回滚后记因不阻断编辑器；
+// UI 与工具同一 EditorSession（UI 同源）。卸载时 stop 注销并摘除 docVersion 镜像
+//（见 onBeforeUnmount；挂载前卸载 = 从未挂载，无可注销）。
+let agentTools: Promise<AgentToolsHandle | null> | null = null
+
+function mountAgentToolsOnce(): void {
+    if (agentTools !== null) return
+    agentTools = startAgentTools(editor, { saveTemplate: runAgentTemplateSave }).catch((error: unknown) => {
+        console.error('[webmcp] 智能体工具面注册失败（已整批回滚）', error)
+        return null
+    })
+}
 
 // 字体清单（网络字体方案）：GET /api/fonts 下发 {label, ref} 白名单（seed/
 // fonts.json，中文开源字体直链）→ 内核 FontCatalog addCustom 补录（同引用去重）
@@ -908,6 +916,10 @@ function openPageDocument(): void {
     computeDirty()
     materializer?.materialize(doc)
     editor.fitToSurface()
+    // 智能体工具面挂载（票 0005 条件化注册的时点半边）：文档已打开即挂载——清单
+    // 按此时文档态裁剪（save_template 入列）；守卫一次性（换文档重开/防御性重载
+    // 不重注册，FR-1 一次性完整注册）。载入失败路径不挂载（无文档态不给工具面）。
+    mountAgentToolsOnce()
 }
 
 // ---- 保存面（spec §4.4，16 票文档级口径）：纯手动 + dirty 双守卫 ----
@@ -990,19 +1002,25 @@ function flushEditorStateKeepalive(): void {
     api.updateTemplateEditorStateKeepalive(record.id, currentEditorStateSnapshot())
 }
 
+/** 文档保存编排结果（工单 0005 注入面扩缝）：ok 供促存链布尔消费（发布/渲染编排
+ *  的 save 依赖仍收 Promise<boolean>，接线处映射）；note = 失败时的权威原因文案
+ *  （与 docNote 回显同源；早退守卫静默路径 note = null，消费方自行兜底文案） */
+type DocumentSaveOutcome = { ok: boolean; note: string | null }
+
 /** 保存 = 全量 PUT（spec 页形状契约 + §2.4 #5 整存替换语义，§4.4 文档级口径）：当前页
  *  快照并入页序列（与切出同一条缝）→ 载荷 = name + 页序列各页（id/name/graph/flow）。
  *  flow 以各页现值随载荷整存（工票 03，附着于页对象）——「保存流链」与顶栏保存是
  *  同一条文档级通道，区别只在错误回显面（编辑器段内 vs 状态栏）；本地校验不过不发货
  *  （顶栏入口就地提示，编辑器入口保存钮已禁用）。基线 = 本次发送字节，保存期间的
  *  继续编辑保持 dirty。工程数据（工单 04）：快照随同一保存缝组装，内容 PUT 成功后
- *  搭车写。返回 true = 保存成功（发布编排的促存链需要感知成败；常规入口忽略返回值）。 */
-async function runDocumentSave(origin: 'topbar' | 'flowchain'): Promise<boolean> {
+ *  搭车写。返回结构化结果（工单 0005）：ok = 保存成败（促存链消费）；note = 失败
+ *  原因（智能体保存编排转发给 save_template 结果，常规入口忽略）。 */
+async function runDocumentSave(origin: 'topbar' | 'flowchain'): Promise<DocumentSaveOutcome> {
     const record = template.value
-    if (!record || !editor.store.doc || saving.value) return false
+    if (!record || !editor.store.doc || saving.value) return { ok: false, note: null }
     if (flowChainLocalErrors.value.length > 0) {
         if (origin === 'topbar') docNote.value = '保存失败：流链未通过本地校验（打开页条「流链」编辑器修复后再保存）'
-        return false
+        return { ok: false, note: docNote.value }
     }
     snapshotActivePage()
     const sentName = templateName.value
@@ -1024,13 +1042,13 @@ async function runDocumentSave(origin: 'topbar' | 'flowchain'): Promise<boolean>
         docNote.value = '已保存到服务端'
         // 工程数据搭车写（工单 04）：fire-and-forget，失败静默，不影响保存结果面
         putEditorState(record.id, editorState)
-        return true
+        return { ok: true, note: docNote.value }
     } catch (e) {
         const text = formatApiError(e)
         docNote.value = `保存失败：${text}`
         // flow_chain_invalid 等编译码在流链编辑器段内回显（spec §4.2，29 票）
         if (origin === 'flowchain') flowChainError.value = text
-        return false
+        return { ok: false, note: docNote.value }
     } finally {
         saving.value = false
     }
@@ -1044,6 +1062,22 @@ function saveTemplate(): void {
 /** 流链编辑器「保存流链」入口：同一文档级通道，错误段内回显（spec §4.2，29 票） */
 function saveFlowChain(): void {
     void runDocumentSave('flowchain')
+}
+
+/** 智能体保存编排（票 0005 接线，save_template 注入面）：复用 runDocumentSave
+ *  全量 PUT 通道（同顶栏入口，含流链本地校验拦截面与工程数据搭车写），映射为
+ *  工具面契约——成功回读 template.value 落库凭据（id + updatedAt），失败转发
+ *  权威原因（早退守卫静默路径 note=null → 兜底文案）。强制确认由浏览器中介呈现
+ *  （consequentialHint，确认才进本编排），此处不再弹框。 */
+async function runAgentTemplateSave(): Promise<SaveTemplateOutcome> {
+    const outcome = await runDocumentSave('topbar')
+    if (!outcome.ok) {
+        return { ok: false, reason: outcome.note ?? '保存未完成：模板尚未载入或已有保存进行中' }
+    }
+    const record = template.value
+    return record === null
+        ? { ok: false, reason: '保存完成但模板记录缺失（防御分支）' }
+        : { ok: true, templateId: record.id, updatedAt: record.updatedAt }
 }
 
 // ---- 发布与版本徽标（template-draft-publish 批 B ②，spec §6）：顶栏「发布」
@@ -1085,7 +1119,7 @@ async function runPublish(): Promise<void> {
         computeDirty()
         const outcome = await runPublishFlow({
             dirty: isDirty.value,
-            save: () => runDocumentSave('topbar'),
+            save: async () => (await runDocumentSave('topbar')).ok,
             publish: () => api.publishTemplate(record.id),
         })
         if (outcome.ok) {
@@ -1498,7 +1532,7 @@ async function runRenderTrack(templateId: number, draftingNote: string, successN
         computeDirty()
         const outcome = await runRenderFlow({
             dirty: isDirty.value,
-            save: () => runDocumentSave('topbar'),
+            save: async () => (await runDocumentSave('topbar')).ok,
             render: () => render(templateId),
         })
         if (outcome.ok) {
@@ -1769,10 +1803,11 @@ onBeforeUnmount(() => {
     unsubscribeDoc?.()
     unsubscribeToolbarReads()
     unsubscribeFontCatalog()
-    // 智能体工具整批注销 + 摘除镜像（挂载竞态安全）；卸载期注销失败记因不阻断卸载，
+    // 智能体工具整批注销 + 摘除镜像（挂载竞态安全；文档未打开即离开 = 从未挂载，
+    // agentTools 为 null 无可注销）；卸载期注销失败记因不阻断卸载，
     // 也不留 unhandled rejection（0001 评审②）
     agentTools
-        .then((handle) => handle?.stop())
+        ?.then((handle) => handle?.stop())
         .catch((error: unknown) => console.error('[webmcp] 智能体工具面注销失败', error))
     editor.dispose()
 })

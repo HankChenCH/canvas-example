@@ -10,7 +10,7 @@ import { createWebMcpAdapter } from './adapters/webmcp'
 import { AgentToolBridge } from './bridge'
 import type { AgentBridgeAdapter, AgentToolsHandle, SaveTemplateOrchestration } from './types'
 
-export type { AgentToolsHandle } from './types'
+export type { AgentToolsHandle, SaveTemplateOutcome } from './types'
 
 export interface AgentToolsStartOptions {
     /** 适配器清单（缺省 [webmcp]）；测试注入 MockAdapter，未来并存页内适配器 */

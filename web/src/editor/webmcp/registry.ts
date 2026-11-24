@@ -891,7 +891,6 @@ function historyToolDescriptor(
  * 的权威文案）+ docVersion。工具面不触碰文档，两态的本地冻结均由编排契约保证。
  */
 function saveTemplateDescriptor(
-    session: EditorSession,
     getDocVersion: () => number,
     saveTemplate: SaveTemplateOrchestration,
 ): ToolDescriptor {
@@ -947,8 +946,7 @@ export function buildToolDescriptors(
         historyToolDescriptor('undo', session, getDocVersion),
         historyToolDescriptor('redo', session, getDocVersion),
     ]
-    const conditional = session.store.doc !== null && deps.saveTemplate !== undefined
-    return conditional
-        ? [...tools, saveTemplateDescriptor(session, getDocVersion, deps.saveTemplate)]
-        : tools
+    const { saveTemplate } = deps
+    const conditional = session.store.doc !== null && saveTemplate !== undefined
+    return conditional ? [...tools, saveTemplateDescriptor(getDocVersion, saveTemplate)] : tools
 }
