@@ -162,15 +162,23 @@ function matchesLayerFilter(node: LayerOutlineNode, filter: LayerFilter): boolea
     return true
 }
 
-/** 大纲树按条件过滤，收集命中节点的机器地址（文档声明序） */
-function collectLayerAddresses(outline: readonly LayerOutlineNode[], filter: LayerFilter): string[] {
-    const addresses: string[] = []
+/** 大纲树按条件过滤，收集命中节点（文档声明序）——地址与路径两种投影共用 */
+function collectLayerEntries(
+    outline: readonly LayerOutlineNode[],
+    filter: LayerFilter,
+): { path: LayerPath; node: LayerOutlineNode }[] {
+    const entries: { path: LayerPath; node: LayerOutlineNode }[] = []
     const walk = (node: LayerOutlineNode): void => {
-        if (matchesLayerFilter(node, filter)) addresses.push(formatLayerAddress(node.path))
+        if (matchesLayerFilter(node, filter)) entries.push({ path: node.path, node })
         node.children.forEach(walk)
     }
     outline.forEach(walk)
-    return addresses
+    return entries
+}
+
+/** 大纲树按条件过滤，收集命中节点的机器地址（文档声明序） */
+function collectLayerAddresses(outline: readonly LayerOutlineNode[], filter: LayerFilter): string[] {
+    return collectLayerEntries(outline, filter).map((entry) => formatLayerAddress(entry.path))
 }
 
 /** find_layers 过滤入参 → 领域过滤条件（桥已宽松校验声明类型，此处只收敛键面） */
@@ -385,8 +393,11 @@ function addLayerDescriptor(session: EditorSession, getDocVersion: () => number)
 // ---- update_layer_spec：逐字段改属性（键面白名单 + 值域策略）----
 
 /** 字段值策略（内核 updateSpec 透传，取值策略由注册表层负责——spec 实现决策 5）。
- *  值域权威 = editor-vue 属性面板 fieldSchema（fontSize 正整数≥1、shape.width/height
- *  非负整数、lineHeight≥0、align 用内核领域常量）。 */
+ *  值域权威 = editor-vue 属性面板 fieldSchema（fontSize 正整数≥1、lineHeight≥0、
+ *  align 用内核领域常量）与内核领域类型（Padding 四边有限数、Border 四边
+ *  BorderSide|null，0003 评审②子键严格形态）。几何键 position/shape.width/height
+ *  不在内核样式键面（几何不由样式键承载），故无策略条目——尺寸经 add_layer 与
+ *  batch_update_layers 的 layout 承载。 */
 type FieldValuePolicy =
     | { kind: 'int'; min?: number }
     | { kind: 'number'; min?: number }
@@ -394,13 +405,15 @@ type FieldValuePolicy =
     | { kind: 'boolean' }
     | { kind: 'string' }
     | { kind: 'nullableString' }
-    | { kind: 'object' }
+    | { kind: 'padding' }
+    | { kind: 'border' }
+
+/** 内边距/边框的四边键（内核 Padding/Border 严格形态的键面） */
+const BORDER_SIDES = ['top', 'bottom', 'left', 'right'] as const
 
 /** 点串键 → 值策略（覆盖当前内核样式键面的全部键；新增键未入表则放行给内核） */
 const FIELD_VALUE_POLICIES: Readonly<Record<string, FieldValuePolicy>> = {
     fontSize: { kind: 'int', min: 1 },
-    'shape.width': { kind: 'int', min: 0 },
-    'shape.height': { kind: 'int', min: 0 },
     angle: { kind: 'int' },
     'shape.lineHeight': { kind: 'number', min: 0 },
     'align.horizontal': { kind: 'enum', domain: HORIZONTAL_ALIGNS },
@@ -409,8 +422,8 @@ const FIELD_VALUE_POLICIES: Readonly<Record<string, FieldValuePolicy>> = {
     font: { kind: 'string' },
     fontColor: { kind: 'string' },
     'shape.backgroundColor': { kind: 'nullableString' },
-    'shape.padding': { kind: 'object' },
-    'shape.border': { kind: 'object' },
+    'shape.padding': { kind: 'padding' },
+    'shape.border': { kind: 'border' },
 }
 
 /** 值对策略的越界判定（违规返回可自纠文案，合规返回 null） */
@@ -449,19 +462,60 @@ function valuePolicyRejection(key: string, value: unknown): string | null {
                 return `字段 ${key}（${label}）应为颜色串或 null（清除），收到 ${describeArgValue(value)}。请修正后重试。`
             }
             return null
-        case 'object':
+        case 'padding': {
+            // 内核 Padding 严格形态：恰含四边、每边有限数值（畸形子键不落库，
+            // 0003 评审②——NaN 进排版算术将静默传播）
             if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-                return `字段 ${key}（${label}）应为对象，收到 ${describeArgValue(value)}。请修正后重试。`
+                return `字段 ${key}（${label}）应为恰含四边的对象 {top,bottom,left,right}（每边有限数值），收到 ${describeArgValue(value)}。请修正后重试。`
+            }
+            const sides = value as Record<string, unknown>
+            for (const side of BORDER_SIDES) {
+                const sideValue = sides[side]
+                if (typeof sideValue !== 'number' || !Number.isFinite(sideValue)) {
+                    return `字段 ${key}（${label}）的 ${side} 边应为有限数值，收到 ${describeArgValue(sideValue)}。四边形态 {top,bottom,left,right}；可用 get_layer_detail 读取现值后改。`
+                }
+            }
+            const extra = Object.keys(sides).find((side) => !BORDER_SIDES.includes(side as (typeof BORDER_SIDES)[number]))
+            if (extra !== undefined) {
+                return `字段 ${key}（${label}）只接受四边键 top/bottom/left/right，收到多余键 "${extra}"。请修正后重试。`
             }
             return null
+        }
+        case 'border': {
+            // 内核 Border 严格形态：四边各为 BorderSide{width 整数,color} 或 null
+            if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+                return `字段 ${key}（${label}）应为恰含四边的对象，每边为 {width,color} 或 null（无边框），收到 ${describeArgValue(value)}。请修正后重试。`
+            }
+            const sides = value as Record<string, unknown>
+            for (const side of BORDER_SIDES) {
+                const sideValue = sides[side]
+                if (sideValue === null) continue
+                if (typeof sideValue !== 'object' || Array.isArray(sideValue)) {
+                    return `字段 ${key}（${label}）的 ${side} 边应为边框对象 {width,color} 或 null（无边框），收到 ${describeArgValue(sideValue)}。请修正后重试。`
+                }
+                const edge = sideValue as Record<string, unknown>
+                const shapeError =
+                    typeof edge.width !== 'number' || !Number.isInteger(edge.width)
+                        ? `width 应为整数像素，收到 ${describeArgValue(edge.width)}`
+                        : typeof edge.color !== 'string'
+                          ? `color 应为颜色串，收到 ${describeArgValue(edge.color)}`
+                          : null
+                if (shapeError !== null) {
+                    return `字段 ${key}（${label}）的 ${side} 边形态不符：${shapeError}。边框对象 {width,color} 或 null；可用 get_layer_detail 读取现值后改。`
+                }
+            }
+            const extra = Object.keys(sides).find((side) => !BORDER_SIDES.includes(side as (typeof BORDER_SIDES)[number]))
+            if (extra !== undefined) {
+                return `字段 ${key}（${label}）只接受四边键 top/bottom/left/right，收到多余键 "${extra}"。请修正后重试。`
+            }
+            return null
+        }
     }
 }
 
 /** 错误文案里的字段中文名（对齐属性面板 label，帮智能体自纠） */
 const FIELD_LABELS: Readonly<Record<string, string>> = {
     fontSize: '字号',
-    'shape.width': '宽',
-    'shape.height': '高',
     angle: '旋转角',
     'shape.lineHeight': '行高倍数',
     'align.horizontal': '水平对齐',
@@ -475,8 +529,12 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
 }
 
 /** 图层类型的合法键面点串清单（错误文案引用，帮智能体自纠） */
+function legalStyleKeysOfType(type: LayerType): string[] {
+    return STYLE_FIELD_KEYS_BY_TYPE[type].map((segments) => segments.join('.'))
+}
+
 function legalStyleKeys(layer: Layer): string[] {
-    return STYLE_FIELD_KEYS_BY_TYPE[layer.type].map((segments) => segments.join('.'))
+    return legalStyleKeysOfType(layer.type)
 }
 
 /**
@@ -489,7 +547,7 @@ function updateLayerSpecDescriptor(session: EditorSession, getDocVersion: () => 
     return {
         name: 'update_layer_spec',
         description:
-            '逐字段修改图层样式属性（写）：key 为图层内字段路径的点串（如 fontSize、fontColor、align.horizontal、shape.width），仅接受该图层类型的合法样式键（错误时列出全部可选项）；数值键按属性面板值域校验（fontSize 正整数 ≥1、shape.width/height 非负整数等）。单事务落库 = 一步撤销；须携带 docVersion，过期将被拒绝。',
+            '逐字段修改图层样式属性（写）：key 为图层内字段路径的点串（如 fontSize、fontColor、align.horizontal、shape.padding），仅接受该图层类型的合法样式键（错误时列出全部可选项；几何键——位置与宽高——不在样式键面，尺寸与位置经 add_layer 或 batch_update_layers 的 layout 承载）；数值键按属性面板值域校验（fontSize 正整数 ≥1、shape.lineHeight ≥0 等）。单事务落库 = 一步撤销；须携带 docVersion，过期将被拒绝。',
         inputSchema: {
             type: 'object',
             properties: {
@@ -600,6 +658,219 @@ function setLayerExpressionDescriptor(session: EditorSession, getDocVersion: () 
     }
 }
 
+// ---- batch_update_layers：条件选层批量更新（单事务合并步，FR-5）----
+
+/** 批量工具的 undo 合并键：全部写共用，store.transact 同键连续事务合并为一步 */
+const BATCH_MERGE_KEY = 'agent:batch'
+
+/** 布局统一面（票 0004）：可选键逐键统一写每个命中层；缺省键不动各层现值 */
+interface BatchLayout {
+    anchor?: Anchor
+    x?: number
+    y?: number
+    w?: number
+    h?: number
+}
+
+/** layout 的合法键面（对齐属性面板位置与尺寸组：锚点/X/Y/宽/高） */
+const LAYOUT_KEYS = ['anchor', 'x', 'y', 'w', 'h'] as const
+
+/** layout 入参 → (键段, 值) 写序列（经 updateSpec 与样式键同一写入口） */
+function layoutWritesOf(layout: BatchLayout): { segments: string[]; value: number | string }[] {
+    const writes: { segments: string[]; value: number | string }[] = []
+    if (layout.anchor !== undefined) writes.push({ segments: ['position', 'anchor'], value: layout.anchor })
+    if (layout.x !== undefined) writes.push({ segments: ['position', 'x'], value: layout.x })
+    if (layout.y !== undefined) writes.push({ segments: ['position', 'y'], value: layout.y })
+    if (layout.w !== undefined) writes.push({ segments: ['shape', 'width'], value: layout.w })
+    if (layout.h !== undefined) writes.push({ segments: ['shape', 'height'], value: layout.h })
+    return writes
+}
+
+/** layout 键值校验：anchor 九锚点、x/y 整数偏移、w/h 非负整数（面板同值域） */
+function layoutRejection(layout: unknown): string | null {
+    if (typeof layout !== 'object' || layout === null || Array.isArray(layout)) {
+        return `参数 layout 应为对象（可选 anchor/x/y/w/h），收到 ${describeArgValue(layout)}。请修正后重试。`
+    }
+    const given = layout as Record<string, unknown>
+    const extra = Object.keys(given).find((key) => !LAYOUT_KEYS.includes(key as (typeof LAYOUT_KEYS)[number]))
+    if (extra !== undefined) {
+        return `参数 layout 只接受键 anchor/x/y/w/h，收到多余键 "${extra}"。请修正后重试。`
+    }
+    if (given.anchor !== undefined && !ANCHORS.includes(given.anchor as Anchor)) {
+        return `参数 layout.anchor 应为九锚点之一（${ANCHORS.join(' | ')}），收到 ${describeArgValue(given.anchor)}。请修正后重试。`
+    }
+    for (const key of ['x', 'y'] as const) {
+        const offset = given[key]
+        if (offset !== undefined && (typeof offset !== 'number' || !Number.isInteger(offset))) {
+            return `参数 layout.${key} 应为整数像素偏移，收到 ${describeArgValue(offset)}。请修正后重试。`
+        }
+    }
+    for (const key of ['w', 'h'] as const) {
+        const size = given[key]
+        if (size !== undefined && (typeof size !== 'number' || !Number.isInteger(size) || size < 0)) {
+            return `参数 layout.${key} 应为非负整数像素，收到 ${describeArgValue(size)}。请修正后重试。`
+        }
+    }
+    return null
+}
+
+/** 批量更新条目：字段路径点串 + 新值（值域校验沿用 update_layer_spec 策略表） */
+interface BatchUpdate {
+    key: string
+    value: unknown
+}
+
+/** updates 入参解析：非数组 / 条目缺字符串 key 返回可自纠拒绝，全合法返回清单 */
+function parseBatchUpdates(raw: unknown): { rejection: string } | { updates: BatchUpdate[] } {
+    if (!Array.isArray(raw)) {
+        return { rejection: `参数 updates 应为 {key,value} 条目数组，收到 ${describeArgValue(raw)}。请修正后重试。` }
+    }
+    const updates: BatchUpdate[] = []
+    for (const entry of raw) {
+        if (typeof entry !== 'object' || entry === null || Array.isArray(entry) || typeof (entry as Record<string, unknown>).key !== 'string') {
+            return { rejection: `参数 updates 条目应为 {key: 字段点串, value: 新值}，收到 ${describeArgValue(entry)}。请修正后重试。` }
+        }
+        const record = entry as Record<string, unknown>
+        updates.push({ key: record.key as string, value: record.value })
+    }
+    return { updates }
+}
+
+/**
+ * 按条件批量更新图层（写，FR-5）：selector 复用 find_layers 过滤原语（type /
+ * nameIncludes / hasExpression，AND 收敛）；updates 逐条改样式属性（键面白名单
+ * 与值域校验沿用 update_layer_spec 口径，逐命中层按其类型校验）；可选 layout
+ * 逐键统一布局锚点/偏移/尺寸（对齐语义：提供的键统一写到每个命中层）。
+ *
+ * 单事务合并：全部写经 updateSpec 共用 mergeKey 'agent:batch'，store.transact
+ * 同键连续事务合并为一步——一次调用 = undo 栈恰一步。校验全过才进写（无部分
+ * 写入）；selector 空匹配返回 0 层更新且不进任何事务（undo 栈与版本不变）。
+ * 须携带 docVersion（写前首闸，FR-7 覆盖批量）。
+ */
+function batchUpdateLayersDescriptor(session: EditorSession, getDocVersion: () => number): ToolDescriptor {
+    return {
+        name: 'batch_update_layers',
+        description:
+            '按条件批量更新图层（写）：selector 为过滤条件对象（type/nameIncludes/hasExpression，同 find_layers 的 AND 收敛）；updates 为 {key,value} 条目数组（字段点串键面与值域同 update_layer_spec，按各命中层类型校验）；可选 layout 逐键统一布局（anchor 九锚点 / x,y 整数偏移 / w,h 非负整数像素，只写提供的键）。全部写合并为单事务 = undo 栈恰一步；空匹配返回 updated:0 且不产生事务。须携带 docVersion，过期将被拒绝。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                docVersion: { type: 'number', description: '新鲜度凭据：最近一次读取概览时的 docVersion' },
+                selector: { type: 'object', description: '过滤条件（同 find_layers：type/nameIncludes/hasExpression，可多条件 AND）' },
+                updates: { type: 'array', items: { type: 'object' }, description: '{key,value} 条目数组：key 字段点串（如 fontSize），value 新值' },
+                layout: { type: 'object', description: '可选布局统一：anchor/x/y/w/h（只写提供的键，逐键统一到每个命中层）' },
+            },
+            required: ['docVersion', 'selector'],
+        },
+        execute: async (args) => {
+            const stale = staleGuardRejection(args, getDocVersion)
+            if (stale !== null) return textResult(stale)
+            const doc = session.store.doc
+            if (doc === null) {
+                return textResult('当前无打开模板，无法批量更新图层。请先打开模板后重试。')
+            }
+            const selector = args.selector
+            if (typeof selector !== 'object' || selector === null || Array.isArray(selector)) {
+                return textResult(
+                    `参数 selector 应为过滤条件对象（可选 type/nameIncludes/hasExpression，同 find_layers），收到 ${describeArgValue(selector)}。请修正后重试。`,
+                )
+            }
+            const parsed = parseBatchUpdates(args.updates)
+            if ('rejection' in parsed) return textResult(parsed.rejection)
+            const layoutError = args.layout === undefined ? null : layoutRejection(args.layout)
+            if (layoutError !== null) return textResult(layoutError)
+            const layout = (args.layout ?? {}) as BatchLayout
+            const layoutWrites = layoutWritesOf(layout)
+            if (parsed.updates.length === 0 && layoutWrites.length === 0) {
+                return textResult(
+                    '批量更新需要有实际写入：updates 至少一条 {key,value}，或 layout 至少一个键（anchor/x/y/w/h）。请修正后重试。',
+                )
+            }
+            const matched = collectLayerEntries(
+                buildLayerOutline(doc, session.store.ui.lockedPaths),
+                layerFilterOf(selector as Record<string, unknown>),
+            )
+            if (matched.length === 0) {
+                // 空匹配 = 零写入：不进任何事务（undo 栈与 docVersion 保持不变）；
+                // 本调用未开启合并会话，无需 closeMerge
+                return writeResult({ updated: 0, paths: [], docVersion: getDocVersion() })
+            }
+            // 校验全过才进写（无部分写入）：逐命中层 × 逐条目查键面白名单 + 值域
+            for (const entry of matched) {
+                const legalKeys = legalStyleKeysOfType(entry.node.type)
+                for (const update of parsed.updates) {
+                    if (!legalKeys.includes(update.key)) {
+                        const legal = legalKeys.length > 0 ? legalKeys.join('、') : '（该图层类型无样式字段）'
+                        return textResult(
+                            `图层 ${formatLayerAddress(entry.path)}（${entry.node.type}）不支持字段 "${update.key}"。合法键面：${legal}。可用 find_layers 按类型缩小选层范围后重试。`,
+                        )
+                    }
+                    const valueRejection = valuePolicyRejection(update.key, update.value)
+                    if (valueRejection !== null) return textResult(valueRejection)
+                }
+            }
+            // 单事务合并：全部写共用 mergeKey，同键连续事务在 store 合并为一步
+            for (const entry of matched) {
+                for (const update of parsed.updates) {
+                    session.updateSpec(entry.path, update.key.split('.'), update.value, { mergeKey: BATCH_MERGE_KEY })
+                }
+                for (const write of layoutWrites) {
+                    session.updateSpec(entry.path, write.segments, write.value, { mergeKey: BATCH_MERGE_KEY })
+                }
+            }
+            // 调用末闭合合并会话（0004 评审阻断修复，拖动/缩放 pointerup 同门）：内核
+            // 合并判据只看"栈顶步键相等"，不闭合则同键的下一次工具调用并进本步——
+            // 一次调用 = undo 栈恰一步的契约即破。键名实参只闭合本键的开放步；
+            // 全部写空转（无 patch）时无开放步，此调用为无操作，安全。
+            session.store.closeMerge(BATCH_MERGE_KEY)
+            return writeResult({
+                updated: matched.length,
+                paths: matched.map((entry) => formatLayerAddress(entry.path)),
+                ...(layoutWrites.length > 0 ? { layout } : {}),
+                docVersion: getDocVersion(),
+            })
+        },
+    }
+}
+
+// ---- undo / redo：历史导航（executeShortcut 分派，弱副作用）----
+
+/**
+ * 历史导航工具（票 0004）：经 executeShortcut 分派（与面板 ⌘Z/⇧⌘Z 同缝），无参
+ * 弱副作用。executeShortcut 对 undo/redo 恒返 true（空栈静默空转），"是否生效"
+ * 以 store 可撤销性在调用前推导——空栈调用 applied:false、文档零变更。返回
+ * applied 与导航后的可撤销性状态（canUndo/canRedo）及 docVersion。
+ */
+function historyToolDescriptor(
+    action: 'undo' | 'redo',
+    session: EditorSession,
+    getDocVersion: () => number,
+): ToolDescriptor {
+    const label = action === 'undo' ? '撤销' : '重做'
+    return {
+        name: action,
+        description:
+            `${label}最近一步文档变更（弱副作用）：与面板 ⌘Z/⇧⌘Z 同缝（executeShortcut 分派）。无可${label}步时为无操作（applied:false，文档零变更）。` +
+            '返回 action、applied 与调用后的可撤销性状态 canUndo/canRedo 及 docVersion（写操作请先重读概览取新版本）。',
+        inputSchema: { type: 'object', properties: {} },
+        execute: async () => {
+            const applicableBefore = action === 'undo' ? session.store.canUndo : session.store.canRedo
+            session.executeShortcut(action)
+            // ok 随 applied：空栈无操作即失败态（与写工具 ok=变更落库同语义）
+            return textResult(
+                JSON.stringify({
+                    ok: applicableBefore,
+                    action,
+                    applied: applicableBefore,
+                    canUndo: session.store.canUndo,
+                    canRedo: session.store.canRedo,
+                    docVersion: getDocVersion(),
+                }),
+            )
+        },
+    }
+}
+
 /**
  * 本票工具面（只读 4 个 + 写面，写工具在票 0003 起扩表）。getDocVersion 注入
  * docVersion 凭据源（宿主桥镜像，见 bridge.createDocVersionTracker）——execute
@@ -617,5 +888,8 @@ export function buildToolDescriptors(
         addLayerDescriptor(session, getDocVersion),
         updateLayerSpecDescriptor(session, getDocVersion),
         setLayerExpressionDescriptor(session, getDocVersion),
+        batchUpdateLayersDescriptor(session, getDocVersion),
+        historyToolDescriptor('undo', session, getDocVersion),
+        historyToolDescriptor('redo', session, getDocVersion),
     ]
 }
