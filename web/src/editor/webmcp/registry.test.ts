@@ -1,0 +1,356 @@
+/**
+ * 只读工具面 FR-2 全量场景（spec 0001 seam 1 桥闭环，工单 0002）：MockAdapter 驱动
+ * 桥，只断言统一契约外部行为（期望值 = 夹具字面量，独立来源）——
+ * - Given 底图 + 2 个文本图层 + 绑定数据源（姓名/日期字段）：get_template_overview
+ *   返回画布尺寸背景与大纲；get_layer_detail 按 path 返回指定层完整 spec；find_layers
+ *   按 type / nameIncludes / hasExpression 过滤返回 path 清单；get_datasource_fields
+ *   返回字段清单（嵌套字段平铺为点路径）；
+ * - 异常流：get_layer_detail 语法非法/越界 path 返回可自纠错误；find_layers 空匹配
+ *   返回空清单非错误；get_datasource_fields 未绑定返回空清单 + 提示文本（不报错）；
+ * - 只读性：四个只读工具全部 readOnlyHint:true，调用后 docVersion 不变；
+ * - 无打开文档：图层读工具降级 hasDocument:false。
+ */
+import { describe, expect, it } from 'vitest'
+
+import {
+    EditorSession,
+    type Canvas,
+    type FrameScheduler,
+    type TextLayer,
+} from '@hankchen/canvas-editor'
+import type { ImageLayer } from '@hankchen/canvas'
+
+import { startAgentTools } from './index'
+import { createDocVersionTracker } from './bridge'
+import type { AgentBridgeAdapter, ToolDescriptor, ToolResult } from './types'
+
+const nullScheduler: FrameScheduler = () => () => {}
+
+/** 最小合法 Shape（底图/文本层共用；期望值独立来源——手工字面量） */
+function shapeFixture(width: number, height: number) {
+    return {
+        width,
+        height,
+        autoWidth: false,
+        autoHeight: false,
+        lineHeight: 1.2,
+        padding: { top: 0, bottom: 0, left: 0, right: 0 },
+        border: { top: null, bottom: null, left: null, right: null },
+        backgroundColor: null,
+    }
+}
+
+/** 底图夹具：与 canvas-editor 测试夹具同形的最小合法 ImageLayer */
+function imageLayerFixture(overrides: { name?: string } = {}): ImageLayer {
+    return {
+        type: 'ImageLayer',
+        name: overrides.name ?? '底图',
+        visible: true,
+        priority: 10,
+        shape: shapeFixture(300, 200),
+        align: { horizontal: 'left', vertical: 'top' },
+        position: { anchor: 'top-left', x: 0, y: 0 },
+        src: null,
+        expression: null,
+    }
+}
+
+/** 文本层夹具：最小合法 TextLayer；expression 标记时 text 恒镜像表达式原文 */
+function textLayerFixture(
+    overrides: { name?: string; text?: string; expression?: string | null } = {},
+): TextLayer {
+    const expression = overrides.expression ?? null
+    return {
+        type: 'TextLayer',
+        name: overrides.name ?? '',
+        visible: true,
+        priority: 10,
+        shape: shapeFixture(100, 50),
+        align: { horizontal: 'left', vertical: 'top' },
+        position: { anchor: 'top-left', x: 0, y: 0 },
+        text: overrides.text ?? expression ?? '原文',
+        expression,
+        font: '',
+        fontSize: 16,
+        fontColor: '#111827',
+        angle: 0,
+        autowrap: false,
+    }
+}
+
+/** FR-2 数据源 schema（draft-07）：姓名/日期字段（description 即工单字段语义） */
+const nameDateSchema = {
+    type: 'object',
+    properties: {
+        name: { type: 'string', description: '姓名' },
+        date: { type: 'string', format: 'date', description: '日期' },
+    },
+}
+
+const makeSession = (layers: Canvas['layers']): EditorSession => {
+    const session = new EditorSession({ scheduleFrame: nullScheduler })
+    session.openDocument({
+        width: 800,
+        height: 600,
+        background: { color: '#ffffff', image: null },
+        layers,
+    })
+    return session
+}
+
+/** FR-2 全量会话：底图 + 2 文本层（姓名已接线 {{name}}）+ 注入姓名/日期数据源 schema */
+async function mountFr2Session() {
+    const session = makeSession([
+        imageLayerFixture(),
+        textLayerFixture({ name: '姓名', text: '{{name}}', expression: '{{name}}' }),
+        textLayerFixture({ name: '日期' }),
+    ])
+    session.setDataSourceSchema(nameDateSchema)
+    const mock = new MockAdapter()
+    const handle = await startAgentTools(session, { adapters: [mock] })
+    return { session, mock, handle }
+}
+
+/** 统一契约的测试替身：注册面用 Map 枚举（枚举结果 = registered）——桥闭环驱动器 */
+class MockAdapter implements AgentBridgeAdapter {
+    readonly id = 'mock'
+    supported = true
+    readonly registered = new Map<string, ToolDescriptor>()
+    startedCount = 0
+    stoppedCount = 0
+
+    isSupported(): boolean {
+        return this.supported
+    }
+
+    async start(tools: readonly ToolDescriptor[]): Promise<void> {
+        this.startedCount += 1
+        for (const tool of tools) {
+            this.registered.set(tool.name, tool)
+        }
+    }
+
+    async stop(): Promise<void> {
+        this.stoppedCount += 1
+        this.registered.clear()
+    }
+}
+
+const callContext = () => ({ signal: new AbortController().signal })
+
+function resultText(result: ToolResult): string {
+    const first = result.content[0]
+    if (first === undefined || first.type !== 'text') throw new Error('结果缺 text 段')
+    return first.text
+}
+
+/** 从统一契约结果取首段文本并解析 JSON（只读工具成功态返回 JSON 文本段） */
+function parseResultText(result: ToolResult): Record<string, unknown> {
+    return JSON.parse(resultText(result)) as Record<string, unknown>
+}
+
+describe('FR-2 全量场景：四只读工具（底图 + 2 文本层 + 绑定数据源姓名/日期）', () => {
+    it('get_template_overview 返回画布尺寸背景与底图+两文本层大纲（含表达式前置）', async () => {
+        const { mock, handle } = await mountFr2Session()
+        const tool = mock.registered.get('get_template_overview')
+        expect(tool, '概览工具应已注册').toBeDefined()
+
+        const overview = parseResultText(await tool!.execute({}, callContext()))
+        expect(overview.hasDocument).toBe(true)
+        expect(overview.canvas).toEqual({ width: 800, height: 600, background: { color: '#ffffff', image: null } })
+        const outline = overview.layerOutline as Record<string, unknown>[]
+        expect(outline).toHaveLength(3)
+        // 根层按视觉层级序（内核面板口径：数组逆序，顶部 = 视觉最上层 = layers/2）
+        expect(outline[0]).toMatchObject({ address: 'layers/2', name: '日期', type: 'TextLayer' })
+        expect(outline[1]).toMatchObject({
+            address: 'layers/1',
+            name: '姓名',
+            type: 'TextLayer',
+            expressionPrefix: '{{name}}',
+        })
+        expect(outline[2]).toMatchObject({ address: 'layers/0', name: '底图', type: 'ImageLayer', visible: true })
+        await handle.stop()
+    })
+
+    it('get_layer_detail 按 path 返回指定文本层完整 spec（地址回显 + docVersion）', async () => {
+        const { mock, handle } = await mountFr2Session()
+        const tool = mock.registered.get('get_layer_detail')
+        expect(tool, '图层详情工具应已注册').toBeDefined()
+
+        const detail = parseResultText(await tool!.execute({ path: 'layers/1' }, callContext()))
+        expect(detail.hasDocument).toBe(true)
+        expect(detail.address).toBe('layers/1')
+        // 完整 spec = 打开文档时的夹具字面量（期望独立来源，非实现算出）
+        expect(detail.layer).toEqual(textLayerFixture({ name: '姓名', text: '{{name}}', expression: '{{name}}' }))
+        expect(detail.docVersion).toBe(0)
+        await handle.stop()
+    })
+
+    it('get_layer_detail 语法非法 path 返回可自纠错误（点名地址示例）', async () => {
+        const { mock, handle } = await mountFr2Session()
+        const tool = mock.registered.get('get_layer_detail')!
+
+        const text = resultText(await tool.execute({ path: 'layers//0' }, callContext()))
+        expect(text).toMatch(/地址/)
+        expect(text).toContain('layers//0')
+        expect(text).toContain('layers/0')
+        expect(text).not.toContain('"layer"')
+        await handle.stop()
+    })
+
+    it('get_layer_detail 语法合法但越界 path 返回可自纠错误不报错', async () => {
+        const { mock, handle } = await mountFr2Session()
+        const tool = mock.registered.get('get_layer_detail')!
+
+        const text = resultText(await tool.execute({ path: 'layers/9' }, callContext()))
+        expect(text).toContain('layers/9')
+        expect(text).toMatch(/图层/)
+        await handle.stop()
+    })
+
+    it('find_layers 按类型过滤返回文本层 path 清单', async () => {
+        const { mock, handle } = await mountFr2Session()
+        const tool = mock.registered.get('find_layers')
+        expect(tool, '图层查找工具应已注册').toBeDefined()
+
+        const found = parseResultText(await tool!.execute({ type: 'TextLayer' }, callContext()))
+        expect(found.hasDocument).toBe(true)
+        expect(found.count).toBe(2)
+        // 与概览大纲同序（视觉层级序），保证智能体两工具读到的清单可互相对照
+        expect(found.paths).toEqual(['layers/2', 'layers/1'])
+        await handle.stop()
+    })
+
+    it('find_layers 按名称含字过滤返回匹配 path', async () => {
+        const { mock, handle } = await mountFr2Session()
+        const tool = mock.registered.get('find_layers')!
+
+        const found = parseResultText(await tool.execute({ nameIncludes: '姓名' }, callContext()))
+        expect(found.count).toBe(1)
+        expect(found.paths).toEqual(['layers/1'])
+        await handle.stop()
+    })
+
+    it('find_layers 按 hasExpression 过滤返回接线/未接线层', async () => {
+        const { mock, handle } = await mountFr2Session()
+        const tool = mock.registered.get('find_layers')!
+
+        const wired = parseResultText(await tool.execute({ hasExpression: true }, callContext()))
+        expect(wired.paths).toEqual(['layers/1'])
+
+        const statics = parseResultText(await tool.execute({ hasExpression: false }, callContext()))
+        expect(statics.paths).toEqual(['layers/2', 'layers/0'])
+        await handle.stop()
+    })
+
+    it('find_layers 多过滤条件按 AND 收敛', async () => {
+        const { mock, handle } = await mountFr2Session()
+        const tool = mock.registered.get('find_layers')!
+
+        const found = parseResultText(
+            await tool.execute({ type: 'TextLayer', nameIncludes: '日期' }, callContext()),
+        )
+        expect(found.paths).toEqual(['layers/2'])
+        await handle.stop()
+    })
+
+    it('find_layers 空匹配返回空清单非错误', async () => {
+        const { mock, handle } = await mountFr2Session()
+        const tool = mock.registered.get('find_layers')!
+
+        const found = parseResultText(await tool.execute({ nameIncludes: '不存在' }, callContext()))
+        expect(found.count).toBe(0)
+        expect(found.paths).toEqual([])
+        await handle.stop()
+    })
+
+    it('get_datasource_fields 返回绑定数据源字段清单（含类型与描述）', async () => {
+        const { mock, handle } = await mountFr2Session()
+        const tool = mock.registered.get('get_datasource_fields')
+        expect(tool, '数据源字段工具应已注册').toBeDefined()
+
+        const fields = parseResultText(await tool!.execute({}, callContext()))
+        expect(fields.bound).toBe(true)
+        expect(fields.count).toBe(2)
+        expect(fields.fields).toEqual([
+            { path: 'name', type: 'string', description: '姓名' },
+            { path: 'date', type: 'string', format: 'date', description: '日期' },
+        ])
+        await handle.stop()
+    })
+
+    it('get_datasource_fields 嵌套字段平铺为点路径（分支节点不入列）', async () => {
+        const session = makeSession([imageLayerFixture()])
+        session.setDataSourceSchema({
+            type: 'object',
+            properties: {
+                student: {
+                    type: 'object',
+                    properties: {
+                        name: { type: 'string', description: '姓名' },
+                        date: { type: 'string', format: 'date', description: '日期' },
+                    },
+                },
+            },
+        })
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock] })
+        const tool = mock.registered.get('get_datasource_fields')!
+
+        const fields = parseResultText(await tool.execute({}, callContext()))
+        expect(fields.count).toBe(2)
+        expect(fields.fields).toEqual([
+            { path: 'student.name', type: 'string', description: '姓名' },
+            { path: 'student.date', type: 'string', format: 'date', description: '日期' },
+        ])
+        await handle.stop()
+    })
+
+    it('get_datasource_fields 未绑定返回空清单与提示文本，调用不报错', async () => {
+        const { session, mock, handle } = await mountFr2Session()
+        // 覆盖未绑态：同会话清空声明（重注入/清除走同一入口）
+        session.setDataSourceSchema(null)
+        const tool = mock.registered.get('get_datasource_fields')!
+
+        const fields = parseResultText(await tool.execute({}, callContext()))
+        expect(fields.bound).toBe(false)
+        expect(fields.count).toBe(0)
+        expect(fields.fields).toEqual([])
+        expect(fields.hint).toMatch(/数据源/)
+        await handle.stop()
+    })
+
+    it('四工具全部 readOnlyHint:true 且调用后 docVersion 不变', async () => {
+        const { session, mock, handle } = await mountFr2Session()
+        const tracker = createDocVersionTracker(session)
+        for (const name of ['get_template_overview', 'get_layer_detail', 'find_layers', 'get_datasource_fields']) {
+            const tool = mock.registered.get(name)
+            expect(tool, `${name} 应已注册`).toBeDefined()
+            expect(tool!.annotations?.readOnlyHint, `${name} 应声明只读`).toBe(true)
+            await tool!.execute(name === 'get_layer_detail' ? { path: 'layers/0' } : {}, callContext())
+        }
+        expect(tracker.current(), '只读调用不推进文档版本').toBe(0)
+
+        // 敏感性对照：写操作确实推进版本（版本镜子活着，只读不变的断言非空转）
+        session.updateSpec(['layers', 0], ['name'], '改过')
+        expect(tracker.current()).toBe(1)
+        tracker.dispose()
+        await handle.stop()
+    })
+
+    it('无打开文档时 get_layer_detail / find_layers 降级 hasDocument:false 不报错', async () => {
+        const session = new EditorSession({ scheduleFrame: nullScheduler })
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock] })
+
+        const detail = parseResultText(
+            await mock.registered.get('get_layer_detail')!.execute({ path: 'layers/0' }, callContext()),
+        )
+        expect(detail.hasDocument).toBe(false)
+
+        const found = parseResultText(await mock.registered.get('find_layers')!.execute({}, callContext()))
+        expect(found.hasDocument).toBe(false)
+        expect(found.paths).toEqual([])
+        await handle.stop()
+    })
+})
