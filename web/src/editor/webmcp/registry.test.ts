@@ -693,3 +693,26 @@ describe('FR-4 写面：set_layer_expression 接线/清除表达式', () => {
         await handle.stop()
     })
 })
+
+describe('0002 评审②收口：空对象分支节点不当叶子入列', () => {
+    it('type:object 无 properties 的分支节点跳过（与数组节点同口径），兄弟标量照常入列', async () => {
+        const session = makeSession([textLayerFixture({ name: '姓名' })])
+        session.setDataSourceSchema({
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '姓名' },
+                metadata: { type: 'object', description: '无字段的空分支' },
+                nested: { type: 'object', properties: { city: { type: 'string', description: '城市' } } },
+            },
+        })
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock] })
+
+        const fields = parseResultText(await mock.registered.get('get_datasource_fields')!.execute({}, callContext()))
+        const paths = (fields.fields as { path: string }[]).map((f) => f.path)
+        expect(paths, '空对象分支不入列（引用它渲染空白，如同数组）').not.toContain('metadata')
+        expect(paths).toContain('name')
+        expect(paths).toContain('nested.city')
+        await handle.stop()
+    })
+})

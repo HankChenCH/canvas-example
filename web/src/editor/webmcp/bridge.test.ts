@@ -93,6 +93,14 @@ class MockAdapter implements AgentBridgeAdapter {
 
 const callContext = () => ({ signal: new AbortController().signal })
 
+/** stop 抛错且不清理注册表的适配器（0001 评审①②错误路径：stop 失败不吞不顶替） */
+class ThrowingStopAdapter extends MockAdapter {
+    override async stop(): Promise<void> {
+        this.stoppedCount += 1
+        throw new Error('stop 失败（模拟）')
+    }
+}
+
 /** 从统一契约结果取首段文本并解析 JSON（工具结果标准化 {content:[{type:'text'}]}） */
 function parseResultText(result: ToolResult): Record<string, unknown> {
     const first = result.content[0]
@@ -260,4 +268,32 @@ describe('validateToolArgs：schema 宽松校验（宽松校验 + 代码严格�
             else expect(rejection).toMatch(c.error)
         })
     }
+})
+
+describe('生命周期错误路径收口（0001 评审①②）', () => {
+    it('评审①：注册失败回滚时适配器 stop 抛错不顶替包装错误', async () => {
+        const session = makeSession()
+        const mock = new ThrowingStopAdapter()
+        mock.failOnName = 'get_template_overview'
+
+        await expect(startAgentTools(session, { adapters: [mock] })).rejects.toThrow(
+            /整批注册失败.*get_template_overview/,
+        )
+    })
+
+    it('评审②：handle.stop 遇适配器 stop 抛错仍摘除 docVersion 镜像（错误上抛不吞）', async () => {
+        const session = makeSession()
+        const mock = new ThrowingStopAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock] })
+        const tool = mock.registered.get('get_template_overview')!
+        const before = JSON.parse((await tool.execute({}, callContext())).content[0]!.text) as { docVersion: number }
+
+        // stop 抛错：错误上抛（不吞），但镜像必须在 finally 里摘除
+        await expect(handle.stop()).rejects.toThrow(/stop 失败/)
+
+        // 镜像已摘除：此后文档变更不再推进版本（泄漏则 +1）
+        session.updateSpec(['layers', 0], ['text'], '停机后的编辑')
+        const after = JSON.parse((await tool.execute({}, callContext())).content[0]!.text) as { docVersion: number }
+        expect(after.docVersion, '镜像应已随 stop 摘除（冻结在停机时点）').toBe(before.docVersion)
+    })
 })

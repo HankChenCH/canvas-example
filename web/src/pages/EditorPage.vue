@@ -1769,7 +1769,11 @@ onBeforeUnmount(() => {
     unsubscribeDoc?.()
     unsubscribeToolbarReads()
     unsubscribeFontCatalog()
-    void agentTools.then((handle) => handle?.stop()) // 智能体工具整批注销 + 摘除镜像（挂载竞态安全）
+    // 智能体工具整批注销 + 摘除镜像（挂载竞态安全）；卸载期注销失败记因不阻断卸载，
+    // 也不留 unhandled rejection（0001 评审②）
+    agentTools
+        .then((handle) => handle?.stop())
+        .catch((error: unknown) => console.error('[webmcp] 智能体工具面注销失败', error))
     editor.dispose()
 })
 </script>

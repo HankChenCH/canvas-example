@@ -233,6 +233,11 @@ function isArraySchemaNode(node: ExpressionSchemaNode): boolean {
     return node.type === 'array' || node.items !== undefined
 }
 
+/** 空对象分支节点判定（type:object 且无 properties）：分支命名空间不是叶子字段 */
+function isEmptyObjectSchemaNode(node: ExpressionSchemaNode): boolean {
+    return node.type === 'object' && schemaChildEntries(node).entries.length === 0
+}
+
 /**
  * 数据源 schema 形状树 → 点路径字段清单：复用内核 schemaChildEntries 一层下钻
  * 原语（声明序；数组节点收敛叶子），分支节点递归平铺、叶子节点入列——点路径
@@ -246,6 +251,9 @@ function flattenSchemaFields(
     for (const entry of schemaChildEntries(node).entries) {
         const path = prefix === '' ? entry.key : `${prefix}.${entry.key}`
         if (isArraySchemaNode(entry.node)) continue
+        // 空对象分支节点与数组同口径跳过（0002 评审②）：引用分支节点本身在求值器
+        // 渲染空白，字段清单不得怂恿智能体写渲染为空白的表达式
+        if (isEmptyObjectSchemaNode(entry.node)) continue
         if (schemaChildEntries(entry.node).entries.length === 0) {
             fields.push({
                 path,
