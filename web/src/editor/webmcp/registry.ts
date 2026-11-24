@@ -714,6 +714,25 @@ function layoutRejection(layout: unknown): string | null {
     return null
 }
 
+/**
+ * selector 成员类型校验（0005 收口①，写路径严格半边补齐）：桥的宽松校验只查
+ * selector 本体是对象，成员类型不符此前被 layerFilterOf 静默丢弃——过滤条件被
+ * 架空、批量面意外放大（如 type:42 丢弃后命中全部层）。改为显式拒绝，返回可自纠
+ * 错误（读路径 find_layers 的静默收敛维持不变——只读面无放大风险）。
+ */
+function selectorMemberRejection(selector: Record<string, unknown>): string | null {
+    if (selector.type !== undefined && typeof selector.type !== 'string') {
+        return `参数 selector.type 应为字符串（图层类型，同 find_layers 的 type 枚举），收到 ${describeArgValue(selector.type)}。请修正后重试。`
+    }
+    if (selector.nameIncludes !== undefined && typeof selector.nameIncludes !== 'string') {
+        return `参数 selector.nameIncludes 应为字符串（按名称含子串过滤），收到 ${describeArgValue(selector.nameIncludes)}。请修正后重试。`
+    }
+    if (selector.hasExpression !== undefined && typeof selector.hasExpression !== 'boolean') {
+        return `参数 selector.hasExpression 应为布尔值，收到 ${describeArgValue(selector.hasExpression)}。请修正后重试。`
+    }
+    return null
+}
+
 /** 批量更新条目：字段路径点串 + 新值（值域校验沿用 update_layer_spec 策略表） */
 interface BatchUpdate {
     key: string
@@ -775,6 +794,8 @@ function batchUpdateLayersDescriptor(session: EditorSession, getDocVersion: () =
                     `参数 selector 应为过滤条件对象（可选 type/nameIncludes/hasExpression，同 find_layers），收到 ${describeArgValue(selector)}。请修正后重试。`,
                 )
             }
+            const memberRejection = selectorMemberRejection(selector as Record<string, unknown>)
+            if (memberRejection !== null) return textResult(memberRejection)
             const parsed = parseBatchUpdates(args.updates)
             if ('rejection' in parsed) return textResult(parsed.rejection)
             const layoutError = args.layout === undefined ? null : layoutRejection(args.layout)

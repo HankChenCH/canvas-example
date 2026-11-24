@@ -1003,6 +1003,35 @@ describe('FR-5 批量：batch_update_layers 条件选层单事务生效', () => 
         await handle.stop()
     })
 
+    it('0005 收口①：selector 成员类型不符拒绝（不再静默丢弃放大批量面），文档冻结', async () => {
+        const { session, mock, handle } = await mountBatchSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        // 静默丢弃的旧行为会把过滤条件架空（如 type:42 被丢弃 → 命中全部文本层），
+        // 批量面意外放大——写路径严格半边补齐：成员类型不符返回可自纠拒绝
+        for (const [badSelector, expectedField] of [
+            [{ type: 42 }, 'selector.type'],
+            [{ nameIncludes: 7 }, 'selector.nameIncludes'],
+            [{ hasExpression: 'yes' }, 'selector.hasExpression'],
+        ] as const) {
+            const text = (
+                await mock.registered
+                    .get('batch_update_layers')!
+                    .execute(
+                        { docVersion: fresh, selector: badSelector, updates: [{ key: 'fontSize', value: 24 }] },
+                        callContext(),
+                    )
+            ).content[0]!.text
+            expect(text, `selector ${JSON.stringify(badSelector)} 应被成员类型校验拒绝`).toContain(expectedField)
+            expect(text).toMatch(/应为|请修正/)
+            expect(JSON.stringify(session.store.doc), '拒绝即零写入').toBe(docBefore)
+        }
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+
     it('FR-7 首闸覆盖批量：过期 docVersion 整批拒绝、文档指纹冻结、无部分写入', async () => {
         const { session, mock, handle } = await mountBatchSession()
         const fresh = await currentDocVersion(mock)
