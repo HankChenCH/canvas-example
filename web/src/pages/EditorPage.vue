@@ -185,6 +185,8 @@ import { runPublishFlow, versionBadgeOf } from '../editor/publish'
 import { planRevertSession } from '../editor/revert'
 import { readSeenVersion, shouldShowTour, TOUR_STEPS, tourEndpointsReady } from '../editor/tour'
 import { startFeatureTour, TOUR_POPOVER_CONTENT_SELECTOR, type TourDriverHandle } from '../editor/tourDriver'
+import { startAgentTools } from '../editor/webmcp'
+import type { AgentToolsHandle } from '../editor/webmcp'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import DataSourceDrawer from '../components/DataSourceDrawer.vue'
 import FlowChainDrawer from '../components/FlowChainDrawer.vue'
@@ -596,6 +598,15 @@ const editor = new EditorSession({
     scheduleFrame: createRafScheduler(),
     fitMargin: 48,
     uploadHandler: uploadAssetToServer,
+})
+
+// 智能体工具面（spec 0001 实现决策 1，工单 0001）：挂载即经桥整批注册给浏览器
+// 智能体（document.modelContext，Chrome/Edge OT|flag）。不支持环境零注册（空
+// 句柄、无智能体入口），注册失败整批回滚后记因不阻断编辑器；UI 与工具同一
+// EditorSession（UI 同源）。卸载时 stop 注销并摘除 docVersion 镜像（见 onBeforeUnmount）。
+const agentTools: Promise<AgentToolsHandle | null> = startAgentTools(editor).catch((error: unknown) => {
+    console.error('[webmcp] 智能体工具面注册失败（已整批回滚）', error)
+    return null
 })
 
 // 字体清单（网络字体方案）：GET /api/fonts 下发 {label, ref} 白名单（seed/
@@ -1758,6 +1769,7 @@ onBeforeUnmount(() => {
     unsubscribeDoc?.()
     unsubscribeToolbarReads()
     unsubscribeFontCatalog()
+    void agentTools.then((handle) => handle?.stop()) // 智能体工具整批注销 + 摘除镜像（挂载竞态安全）
     editor.dispose()
 })
 </script>
