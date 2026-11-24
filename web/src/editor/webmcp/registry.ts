@@ -9,13 +9,17 @@
  * 且调用不推进 docVersion；round 1 写面 6 个与 save_template 在票 0003–0005 扩表。
  */
 import {
+    ANCHORS,
     LAYER_TYPES,
+    addRootLayerInDraft,
     buildLayerOutline,
     resolveLayer,
     schemaChildEntries,
+    type Anchor,
     type EditorSession,
     type ExpressionSchemaNode,
     type LayerOutlineNode,
+    type LayerType,
 } from '@hankchen/canvas-editor'
 
 import { formatLayerAddress, parseLayerAddress } from './selectors'
@@ -24,6 +28,11 @@ import type { ToolDescriptor, ToolResult } from './types'
 /** 标准化结果快捷构造（本工具面只产单文本段） */
 function textResult(text: string): ToolResult {
     return { content: [{ type: 'text', text }] }
+}
+
+/** 写工具成功结果：ok 标志 + 落库事实（path/position/docVersion）的 JSON 文本段 */
+function writeResult(payload: Record<string, unknown>): ToolResult {
+    return textResult(JSON.stringify({ ok: true, ...payload }))
 }
 
 /** 只读大纲节点 → 机器地址摘要（JSON 友好平铺；无表达式/子树时省键） */
@@ -270,10 +279,89 @@ function getDatasourceFieldsDescriptor(session: EditorSession, getDocVersion: ()
     }
 }
 
+/** add_layer 可选尺寸校验：新层须可见可命中（内核 0×0 无法命中/抓取），正整数 */
+function invalidSizeRejection(value: unknown, label: string): string | null {
+    if (value === undefined) return null
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+        return `参数 ${label} 应为正整数像素（内核缺省形态 200×60，新层须可见可命中），收到 ${describeArgValue(value)}。请修正后重试。`
+    }
+    return null
+}
+
+/** 写工具错误描述里的人类可读值型（与桥 describeValue 同形，本文件内独立小帮手） */
+function describeArgValue(value: unknown): string {
+    if (value === null) return 'null'
+    if (Array.isArray(value)) return 'array'
+    return typeof value
+}
+
 /**
- * 本票工具面（只读 4 个）。getDocVersion 注入 docVersion 凭据源（宿主桥镜像，
- * 见 bridge.createDocVersionTracker）——execute 仍只依赖 EditorSession 及其派生
- * 状态。
+ * 新增文本图层（写，round 1 限文本类）：单事务 = 一步撤销（transact + 内核
+ * addRootLayerInDraft——置顶 priority = min−1、push 数组尾，与面板「新增」
+ * 同管线），落位 = 九锚点 + x/y 偏移（内核 Position {anchor,x,y} 语义：盒左上
+ * = 锚点偏移 + 偏移量），可选 width/height 覆盖缺省形态。落库后自动选中新层
+ * （面板新增同 UX），返回新 path。须携带 docVersion 新鲜度凭据。
+ */
+function addLayerDescriptor(session: EditorSession, getDocVersion: () => number): ToolDescriptor {
+    return {
+        name: 'add_layer',
+        description:
+            '新增文本图层（写）：type round 1 仅支持文本层 TextLayer；anchor 为九锚点（相对画布定位），x/y 为自锚点的像素偏移；可选 width/height 覆盖缺省尺寸 200×60。单事务落库 = 一步撤销；须携带 docVersion（get_template_overview 返回的当前版本），过期将被拒绝。返回新图层 path。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                docVersion: { type: 'number', description: '新鲜度凭据：最近一次读取概览时的 docVersion' },
+                type: { type: 'string', enum: ['TextLayer'], description: '图层类型（round 1 仅文本层）' },
+                name: { type: 'string', description: '图层名（缺省空串）' },
+                anchor: { type: 'string', enum: ANCHORS, description: '九锚点定位锚' },
+                x: { type: 'number', description: '自锚点的水平偏移（缺省 0）' },
+                y: { type: 'number', description: '自锚点的垂直偏移（缺省 0）' },
+                width: { type: 'number', description: '可选宽度（正整数像素，缺省 200）' },
+                height: { type: 'number', description: '可选高度（正整数像素，缺省 60）' },
+            },
+            required: ['docVersion', 'type', 'anchor'],
+        },
+        execute: async (args) => {
+            const doc = session.store.doc
+            if (doc === null) {
+                return textResult('当前无打开模板，无法新增图层。请先打开模板后重试。')
+            }
+            const sizeRejection = invalidSizeRejection(args.width, 'width') ?? invalidSizeRejection(args.height, 'height')
+            if (sizeRejection !== null) return textResult(sizeRejection)
+            const position: { anchor: Anchor; x: number; y: number } = {
+                anchor: args.anchor as Anchor,
+                x: typeof args.x === 'number' ? args.x : 0,
+                y: typeof args.y === 'number' ? args.y : 0,
+            }
+            const name = typeof args.name === 'string' ? args.name : ''
+            const width = args.width as number | undefined
+            const height = args.height as number | undefined
+
+            let newIndex = -1
+            session.store.transact((draft) => {
+                newIndex = addRootLayerInDraft(draft, args.type as LayerType)
+                const layer = draft.layers[newIndex]!
+                layer.name = name
+                layer.position = position
+                if (width !== undefined) layer.shape.width = width
+                if (height !== undefined) layer.shape.height = height
+            })
+            session.setSelection(['layers', newIndex])
+            return writeResult({
+                path: formatLayerAddress(['layers', newIndex]),
+                name,
+                type: args.type,
+                position,
+                docVersion: getDocVersion(),
+            })
+        },
+    }
+}
+
+/**
+ * 本票工具面（只读 4 个 + 写面，写工具在票 0003 起扩表）。getDocVersion 注入
+ * docVersion 凭据源（宿主桥镜像，见 bridge.createDocVersionTracker）——execute
+ * 仍只依赖 EditorSession 及其派生状态。
  */
 export function buildToolDescriptors(
     session: EditorSession,
@@ -284,5 +372,6 @@ export function buildToolDescriptors(
         getLayerDetailDescriptor(session, getDocVersion),
         findLayersDescriptor(session, getDocVersion),
         getDatasourceFieldsDescriptor(session, getDocVersion),
+        addLayerDescriptor(session, getDocVersion),
     ]
 }
