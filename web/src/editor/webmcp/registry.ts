@@ -28,7 +28,7 @@ import {
 } from '@hankchen/canvas-editor'
 
 import { formatLayerAddress, parseLayerAddress, staleWriteRejection } from './selectors'
-import type { ToolDescriptor, ToolResult } from './types'
+import type { SaveTemplateOrchestration, ToolDescriptor, ToolResult, ToolSurfaceDeps } from './types'
 
 /** 标准化结果快捷构造（本工具面只产单文本段） */
 function textResult(text: string): ToolResult {
@@ -871,16 +871,65 @@ function historyToolDescriptor(
     }
 }
 
+// ---- save_template：生命周期工具（票 0005，FR-8 强制确认 + 复用宿主保存编排）----
+
 /**
- * 本票工具面（只读 4 个 + 写面，写工具在票 0003 起扩表）。getDocVersion 注入
- * docVersion 凭据源（宿主桥镜像，见 bridge.createDocVersionTracker）——execute
- * 仍只依赖 EditorSession 及其派生状态。
+ * 保存当前模板（生命周期，FR-8）：annotations.consequentialHint:true 声明重大动作
+ * ——浏览器中介在调用前强制呈现人工确认框（确认才执行、取消不落库），确认语义
+ * 属浏览器运行时，工具面只声明注解。execute 复用宿主既有保存编排（全量 PUT：
+ * name + 文档各页整存替换，含流链本地校验拦截面），编排经构造时注入
+ * （SaveTemplateOrchestration 受控接口）——本工具勿直连网络，测试以受控替身注入。
+ *
+ * stale 闸不适用（判定留痕）：FR-7 新鲜度闸保护的是「文档写」读-改-写窗口内的
+ * 并发交错；保存不触碰会话文档——载荷快照由宿主编排组装、PUT 目标是服务端记录，
+ * execute 前后本地 doc 与 docVersion 均不变（无交错窗口可保护，闸为空转）。故
+ * 不收取 docVersion 凭据、不跑 staleGuardRejection；IO 失败路径的「文档本地状态
+ * 与 docVersion 不变」由测试以文档指纹 + 版本镜像钉住。
+ *
+ * 返回：成功 = ok + saved + templateId/updatedAt（宿主回读的服务端落库凭据，
+ * 保存结果摘要的版本凭据）+ docVersion；失败 = ok:false + reason（宿主编排归因
+ * 的权威文案）+ docVersion。工具面不触碰文档，两态的本地冻结均由编排契约保证。
+ */
+function saveTemplateDescriptor(
+    session: EditorSession,
+    getDocVersion: () => number,
+    saveTemplate: SaveTemplateOrchestration,
+): ToolDescriptor {
+    return {
+        name: 'save_template',
+        description:
+            '保存当前模板到服务端（重大动作，浏览器将先弹确认框；取消则不执行）：走宿主既有保存编排全量 PUT（name + 文档各页整存替换）。返回保存结果摘要（模板 id、服务端记录时间戳 updatedAt、docVersion）；保存失败返回失败原因，本地文档与版本不变。',
+        inputSchema: { type: 'object', properties: {} },
+        annotations: { consequentialHint: true },
+        execute: async () => {
+            const outcome = await saveTemplate()
+            if (!outcome.ok) {
+                return textResult(
+                    JSON.stringify({ ok: false, reason: outcome.reason, docVersion: getDocVersion() }),
+                )
+            }
+            return writeResult({
+                saved: true,
+                templateId: outcome.templateId,
+                updatedAt: outcome.updatedAt,
+                docVersion: getDocVersion(),
+            })
+        },
+    }
+}
+
+/**
+ * 本票工具面（只读 4 个 + 写面，写工具在票 0003 起扩表；生命周期 save_template
+ * 在票 0005 扩表）。getDocVersion 注入 docVersion 凭据源（宿主桥镜像，见
+ * bridge.createDocVersionTracker）——execute 仍只依赖 EditorSession 及其派生状态；
+ * deps 按注入裁剪清单（saveTemplate 缺省 = 宿主未接线，save_template 不注册）。
  */
 export function buildToolDescriptors(
     session: EditorSession,
     getDocVersion: () => number,
+    deps: ToolSurfaceDeps = {},
 ): readonly ToolDescriptor[] {
-    return [
+    const tools = [
         getTemplateOverviewDescriptor(session, getDocVersion),
         getLayerDetailDescriptor(session, getDocVersion),
         findLayersDescriptor(session, getDocVersion),
@@ -892,4 +941,7 @@ export function buildToolDescriptors(
         historyToolDescriptor('undo', session, getDocVersion),
         historyToolDescriptor('redo', session, getDocVersion),
     ]
+    return deps.saveTemplate === undefined
+        ? tools
+        : [...tools, saveTemplateDescriptor(session, getDocVersion, deps.saveTemplate)]
 }

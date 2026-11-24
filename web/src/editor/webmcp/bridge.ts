@@ -12,7 +12,14 @@
 import type { EditorSession } from '@hankchen/canvas-editor'
 
 import { buildToolDescriptors } from './registry'
-import type { AgentBridgeAdapter, AgentToolsHandle, DocVersionTracker, JsonSchema, ToolDescriptor } from './types'
+import type {
+    AgentBridgeAdapter,
+    AgentToolsHandle,
+    DocVersionTracker,
+    JsonSchema,
+    ToolDescriptor,
+    ToolSurfaceDeps,
+} from './types'
 
 /** 值的人类可读类型名（错误描述里的"收到 X"） */
 function describeValue(value: unknown): string {
@@ -124,14 +131,17 @@ export class AgentToolBridge {
      * 注册——任一失败：摘镜像、适配器整批回滚（枚举结果为空）、错误上抛带
      * 上下文（宿主挂载点显式记因，编辑器不受影响）。回滚 stop 的失败收敛为
      * 注脚（0001 评审①：清理失败不顶替主因）。
+     *
+     * deps 传给清单构建（票 0005 条件化注册）：按挂载时依赖/文档态裁剪清单内容，
+     * 注册动作仍整批——FR-1「一次性完整注册，失败整批回滚」语义不变。
      */
-    async mount(session: EditorSession): Promise<AgentToolsHandle> {
+    async mount(session: EditorSession, deps: ToolSurfaceDeps = {}): Promise<AgentToolsHandle> {
         const adapter = this.#adapters.find((candidate) => candidate.isSupported())
         if (adapter === undefined) {
             return { stop: async () => {} }
         }
         const tracker = createDocVersionTracker(session)
-        const tools = buildToolDescriptors(session, tracker.current).map(guardTool)
+        const tools = buildToolDescriptors(session, tracker.current, deps).map(guardTool)
         try {
             await adapter.start(tools)
         } catch (error) {

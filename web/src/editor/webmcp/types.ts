@@ -82,3 +82,25 @@ export interface DocVersionTracker {
     current(): number
     dispose(): void
 }
+
+/**
+ * save_template 的宿主保存编排结果（FR-8 注入面契约）：宿主既有保存编排
+ * （EditorPage runDocumentSave 全量 PUT 通道）经此受控接口进入工具面——execute
+ * 勿直连网络，测试以受控替身注入。成功携带落库凭据（模板 id + 服务端记录时间戳，
+ * 即保存结果摘要的版本凭据）；失败携带可读原因（本地文档与 docVersion 的冻结由
+ * 工具面保证，见 registry.saveTemplateDescriptor）。
+ */
+export type SaveTemplateOutcome =
+    | { ok: true; templateId: number; updatedAt: string }
+    | { ok: false; reason: string }
+
+/** 宿主保存编排注入函数：无参调用（保存目标 = 宿主当前打开的模板） */
+export type SaveTemplateOrchestration = () => Promise<SaveTemplateOutcome>
+
+/**
+ * 工具面构建依赖（registry.buildToolDescriptors 第三参）：按注入裁剪清单——
+ * saveTemplate 缺省 = 宿主未接线 → save_template 不注册（降级不虚设工具）。
+ */
+export interface ToolSurfaceDeps {
+    saveTemplate?: SaveTemplateOrchestration
+}

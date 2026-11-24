@@ -24,7 +24,7 @@ import type { ImageLayer } from '@hankchen/canvas'
 
 import { startAgentTools } from './index'
 import { createDocVersionTracker } from './bridge'
-import type { AgentBridgeAdapter, ToolDescriptor, ToolResult } from './types'
+import type { AgentBridgeAdapter, SaveTemplateOutcome, ToolDescriptor, ToolResult } from './types'
 
 const nullScheduler: FrameScheduler = () => () => {}
 
@@ -1169,6 +1169,63 @@ describe('0003 评审①②收口：描述键面对齐 + padding/border 子键�
             left: null,
             right: null,
         })
+        await handle.stop()
+    })
+})
+
+// ---- 生命周期（票 0005：FR-8 save_template 强制确认 + 条件化注册）----
+
+/** 宿主保存编排受控替身（FR-8 注入面）：预设 outcome + 调用计数，期望值独立来源 */
+function saveOrchestrationDouble(outcome: SaveTemplateOutcome): {
+    save: () => Promise<SaveTemplateOutcome>
+    calls: () => number
+} {
+    let calls = 0
+    return {
+        save: async () => {
+            calls += 1
+            return outcome
+        },
+        calls: () => calls,
+    }
+}
+
+/** FR-8 会话：底图 + 文本层（挂载时有文档态）+ 接线好的保存编排替身。
+ *  「打开且已保存过」语义由替身预设的落库凭据（templateId/updatedAt）承载。 */
+async function mountSaveSession(outcome: SaveTemplateOutcome) {
+    const session = makeSession([imageLayerFixture(), textLayerFixture({ name: '姓名' })])
+    const save = saveOrchestrationDouble(outcome)
+    const mock = new MockAdapter()
+    const handle = await startAgentTools(session, { adapters: [mock], saveTemplate: save.save })
+    return { save, mock, handle }
+}
+
+describe('FR-8 生命周期：save_template 走宿主保存编排（consequentialHint 强确认）', () => {
+    it('保存成功：调用宿主编排替身（全量 PUT 语义），返回模板 id/updatedAt 落库凭据与 docVersion 摘要', async () => {
+        const { save, mock, handle } = await mountSaveSession({
+            ok: true,
+            templateId: 3,
+            updatedAt: '2026-11-24T12:00:00.000Z',
+        })
+        const tool = mock.registered.get('save_template')
+        expect(tool, '有文档 + 宿主已接线：save_template 应已注册').toBeDefined()
+        // 强制确认语义（FR-8）：重大动作由浏览器中介呈现确认框——consequentialHint:true，
+        // 且不得声明只读
+        expect(tool!.annotations?.consequentialHint).toBe(true)
+        expect(tool!.annotations?.readOnlyHint).not.toBe(true)
+
+        const versionBefore = await currentDocVersion(mock)
+        const result = parseResultText(await tool!.execute({}, callContext()))
+        expect(save.calls(), '保存编排应被调用恰一次').toBe(1)
+        // 期望值 = 替身预设字面量（独立来源），非实现算出
+        expect(result).toMatchObject({
+            ok: true,
+            saved: true,
+            templateId: 3,
+            updatedAt: '2026-11-24T12:00:00.000Z',
+        })
+        // 保存非文档写：docVersion 不变（无凭据收取、无 stale 闸——判定见描述符注释）
+        expect(result.docVersion).toBe(versionBefore)
         await handle.stop()
     })
 })
