@@ -24,7 +24,7 @@ import type { ImageLayer } from '@hankchen/canvas'
 
 import { startAgentTools } from './index'
 import { createDocVersionTracker } from './bridge'
-import type { AgentBridgeAdapter, ToolDescriptor, ToolResult } from './types'
+import type { AgentBridgeAdapter, SaveTemplateOutcome, ToolDescriptor, ToolResult } from './types'
 
 const nullScheduler: FrameScheduler = () => () => {}
 
@@ -1003,6 +1003,67 @@ describe('FR-5 批量：batch_update_layers 条件选层单事务生效', () => 
         await handle.stop()
     })
 
+    it('0005 收口①：selector 成员类型不符拒绝（不再静默丢弃放大批量面），文档冻结', async () => {
+        const { session, mock, handle } = await mountBatchSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        // 静默丢弃的旧行为会把过滤条件架空（如 type:42 被丢弃 → 命中全部文本层），
+        // 批量面意外放大——写路径严格半边补齐：成员类型不符返回可自纠拒绝
+        for (const [badSelector, expectedField] of [
+            [{ type: 42 }, 'selector.type'],
+            [{ nameIncludes: 7 }, 'selector.nameIncludes'],
+            [{ hasExpression: 'yes' }, 'selector.hasExpression'],
+        ] as const) {
+            const text = (
+                await mock.registered
+                    .get('batch_update_layers')!
+                    .execute(
+                        { docVersion: fresh, selector: badSelector, updates: [{ key: 'fontSize', value: 24 }] },
+                        callContext(),
+                    )
+            ).content[0]!.text
+            expect(text, `selector ${JSON.stringify(badSelector)} 应被成员类型校验拒绝`).toContain(expectedField)
+            expect(text).toMatch(/应为|请修正/)
+            expect(JSON.stringify(session.store.doc), '拒绝即零写入').toBe(docBefore)
+        }
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('0005 收口②：updates 校验在后位层失败为交错拒绝——前位已过校验层零写入（指纹断言）', async () => {
+        // 文档层序 [底图, 标题, 表格, 姓名, 电话] → 大纲视觉序（matched 序）
+        // [电话 layers/4, 姓名 layers/3, 表格 layers/2, 标题 layers/1, 底图 layers/0]：
+        // 空 selector 命中全部层，fontSize 打到第 3 位（表格，TableLayer 无字体键面）
+        // 拒绝——电话/姓名已过校验但必须零写入（校验全过才进写，无交错态）
+        const session = makeSession([
+            imageLayerFixture(),
+            textLayerFixture({ name: '标题', font: '宋体', fontSize: 16 }),
+            createTemplateTable({ rowsPath: 'rows' }),
+            textLayerFixture({ name: '姓名', font: '黑体', fontSize: 20 }),
+            textLayerFixture({ name: '电话', font: '楷体', fontSize: 24 }),
+        ])
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock] })
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const stepsBefore = session.store.history.length
+
+        const text = (
+            await mock.registered
+                .get('batch_update_layers')!
+                .execute({ docVersion: fresh, selector: {}, updates: [{ key: 'fontSize', value: 24 }] }, callContext())
+        ).content[0]!.text
+        expect(text).toContain('layers/2')
+        expect(text).toMatch(/TableLayer.*不支持字段 "fontSize"|不支持字段 "fontSize".*TableLayer|（TableLayer）不支持字段/)
+        // 前位层零写入：文档指纹逐字节不变（电话/姓名的字体字号原样）、undo 栈零步
+        expect(JSON.stringify(session.store.doc), '前位已过校验层零写入（无交错态）').toBe(docBefore)
+        expect(session.store.history.length).toBe(stepsBefore)
+        expect(await currentDocVersion(mock)).toBe(fresh)
+        await handle.stop()
+    })
+
     it('FR-7 首闸覆盖批量：过期 docVersion 整批拒绝、文档指纹冻结、无部分写入', async () => {
         const { session, mock, handle } = await mountBatchSession()
         const fresh = await currentDocVersion(mock)
@@ -1169,6 +1230,110 @@ describe('0003 评审①②收口：描述键面对齐 + padding/border 子键�
             left: null,
             right: null,
         })
+        await handle.stop()
+    })
+})
+
+// ---- 生命周期（票 0005：FR-8 save_template 强制确认 + 条件化注册）----
+
+/** 宿主保存编排受控替身（FR-8 注入面）：预设 outcome + 调用计数，期望值独立来源 */
+function saveOrchestrationDouble(outcome: SaveTemplateOutcome): {
+    save: () => Promise<SaveTemplateOutcome>
+    calls: () => number
+} {
+    let calls = 0
+    return {
+        save: async () => {
+            calls += 1
+            return outcome
+        },
+        calls: () => calls,
+    }
+}
+
+/** FR-8 会话：底图 + 文本层（挂载时有文档态）+ 接线好的保存编排替身。
+ *  「打开且已保存过」语义由替身预设的落库凭据（templateId/updatedAt）承载。 */
+async function mountSaveSession(outcome: SaveTemplateOutcome) {
+    const session = makeSession([imageLayerFixture(), textLayerFixture({ name: '姓名' })])
+    const save = saveOrchestrationDouble(outcome)
+    const mock = new MockAdapter()
+    const handle = await startAgentTools(session, { adapters: [mock], saveTemplate: save.save })
+    return { session, save, mock, handle }
+}
+
+describe('FR-8 生命周期：save_template 走宿主保存编排（consequentialHint 强确认）', () => {
+    it('保存成功：调用宿主编排替身（全量 PUT 语义），返回模板 id/updatedAt 落库凭据与 docVersion 摘要', async () => {
+        const { save, mock, handle } = await mountSaveSession({
+            ok: true,
+            templateId: 3,
+            updatedAt: '2026-11-24T12:00:00.000Z',
+        })
+        const tool = mock.registered.get('save_template')
+        expect(tool, '有文档 + 宿主已接线：save_template 应已注册').toBeDefined()
+        // 强制确认语义（FR-8）：重大动作由浏览器中介呈现确认框——consequentialHint:true，
+        // 且不得声明只读
+        expect(tool!.annotations?.consequentialHint).toBe(true)
+        expect(tool!.annotations?.readOnlyHint).not.toBe(true)
+
+        const versionBefore = await currentDocVersion(mock)
+        const result = parseResultText(await tool!.execute({}, callContext()))
+        expect(save.calls(), '保存编排应被调用恰一次').toBe(1)
+        // 期望值 = 替身预设字面量（独立来源），非实现算出
+        expect(result).toMatchObject({
+            ok: true,
+            saved: true,
+            templateId: 3,
+            updatedAt: '2026-11-24T12:00:00.000Z',
+        })
+        // 保存非文档写：docVersion 不变（无凭据收取、无 stale 闸——判定见描述符注释）
+        expect(result.docVersion).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('保存编排 IO 失败：返回失败原因，文档指纹、undo 栈与 docVersion 全冻结（无部分写入）', async () => {
+        const { session, save, mock, handle } = await mountSaveSession({
+            ok: false,
+            reason: '网络超时（模拟）',
+        })
+        const tool = mock.registered.get('save_template')!
+        const versionBefore = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const stepsBefore = session.store.history.length
+
+        const result = parseResultText(await tool.execute({}, callContext()))
+        expect(save.calls()).toBe(1)
+        // 失败原因 = 宿主编排归因的权威文案，原样转发（期望 = 替身预设字面量）
+        expect(result).toMatchObject({ ok: false, reason: '网络超时（模拟）' })
+        // 本地状态与版本双冻结：文档指纹逐字节不变、无 undo 步、版本镜像不动
+        expect(result.docVersion).toBe(versionBefore)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(session.store.history.length).toBe(stepsBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+})
+
+describe('FR-8 条件化注册：save_template 随挂载时文档态/接线态裁剪清单', () => {
+    it('无打开模板（文档态半边）：save_template 不在注册清单，工具面回 10 个', async () => {
+        const session = new EditorSession({ scheduleFrame: nullScheduler })
+        const save = saveOrchestrationDouble({ ok: true, templateId: 1, updatedAt: '2026-11-24T00:00:00.000Z' })
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock], saveTemplate: save.save })
+
+        expect(mock.registered.has('save_template'), '无打开模板不注册 save_template').toBe(false)
+        expect(mock.registered.size, '条件化裁剪后工具面 = 只读 4 + 写 6').toBe(10)
+        // 只读面照常注册可用（无文档降级语义不变，票 0002）
+        expect(mock.registered.get('get_template_overview')).toBeDefined()
+        await handle.stop()
+    })
+
+    it('宿主未接线保存编排（依赖半边）：同样不注册（降级不虚设工具）', async () => {
+        const session = makeSession([imageLayerFixture()])
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock] })
+
+        expect(mock.registered.has('save_template'), '无注入编排不注册 save_template').toBe(false)
+        expect(mock.registered.size).toBe(10)
         await handle.stop()
     })
 })

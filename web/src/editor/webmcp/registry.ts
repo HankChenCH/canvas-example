@@ -28,7 +28,7 @@ import {
 } from '@hankchen/canvas-editor'
 
 import { formatLayerAddress, parseLayerAddress, staleWriteRejection } from './selectors'
-import type { ToolDescriptor, ToolResult } from './types'
+import type { SaveTemplateOrchestration, ToolDescriptor, ToolResult, ToolSurfaceDeps } from './types'
 
 /** 标准化结果快捷构造（本工具面只产单文本段） */
 function textResult(text: string): ToolResult {
@@ -408,8 +408,9 @@ type FieldValuePolicy =
     | { kind: 'padding' }
     | { kind: 'border' }
 
-/** 内边距/边框的四边键（内核 Padding/Border 严格形态的键面） */
-const BORDER_SIDES = ['top', 'bottom', 'left', 'right'] as const
+/** 内边距/边框共用的四边键（内核 Padding/Border 严格形态的键面；原名 BORDER_SIDES
+ *  不覆盖 padding 用途，0005 收口③更名通用化） */
+const EDGE_KEYS = ['top', 'bottom', 'left', 'right'] as const
 
 /** 点串键 → 值策略（覆盖当前内核样式键面的全部键；新增键未入表则放行给内核） */
 const FIELD_VALUE_POLICIES: Readonly<Record<string, FieldValuePolicy>> = {
@@ -469,17 +470,13 @@ function valuePolicyRejection(key: string, value: unknown): string | null {
                 return `字段 ${key}（${label}）应为恰含四边的对象 {top,bottom,left,right}（每边有限数值），收到 ${describeArgValue(value)}。请修正后重试。`
             }
             const sides = value as Record<string, unknown>
-            for (const side of BORDER_SIDES) {
+            for (const side of EDGE_KEYS) {
                 const sideValue = sides[side]
                 if (typeof sideValue !== 'number' || !Number.isFinite(sideValue)) {
                     return `字段 ${key}（${label}）的 ${side} 边应为有限数值，收到 ${describeArgValue(sideValue)}。四边形态 {top,bottom,left,right}；可用 get_layer_detail 读取现值后改。`
                 }
             }
-            const extra = Object.keys(sides).find((side) => !BORDER_SIDES.includes(side as (typeof BORDER_SIDES)[number]))
-            if (extra !== undefined) {
-                return `字段 ${key}（${label}）只接受四边键 top/bottom/left/right，收到多余键 "${extra}"。请修正后重试。`
-            }
-            return null
+            return extraEdgeKeyRejection(key, label, sides)
         }
         case 'border': {
             // 内核 Border 严格形态：四边各为 BorderSide{width 整数,color} 或 null
@@ -487,7 +484,7 @@ function valuePolicyRejection(key: string, value: unknown): string | null {
                 return `字段 ${key}（${label}）应为恰含四边的对象，每边为 {width,color} 或 null（无边框），收到 ${describeArgValue(value)}。请修正后重试。`
             }
             const sides = value as Record<string, unknown>
-            for (const side of BORDER_SIDES) {
+            for (const side of EDGE_KEYS) {
                 const sideValue = sides[side]
                 if (sideValue === null) continue
                 if (typeof sideValue !== 'object' || Array.isArray(sideValue)) {
@@ -504,13 +501,18 @@ function valuePolicyRejection(key: string, value: unknown): string | null {
                     return `字段 ${key}（${label}）的 ${side} 边形态不符：${shapeError}。边框对象 {width,color} 或 null；可用 get_layer_detail 读取现值后改。`
                 }
             }
-            const extra = Object.keys(sides).find((side) => !BORDER_SIDES.includes(side as (typeof BORDER_SIDES)[number]))
-            if (extra !== undefined) {
-                return `字段 ${key}（${label}）只接受四边键 top/bottom/left/right，收到多余键 "${extra}"。请修正后重试。`
-            }
-            return null
+            return extraEdgeKeyRejection(key, label, sides)
         }
     }
+}
+
+/** 四边对象多余键检测（padding/border 同形校验共用，0005 收口③合并）：多余键
+ *  返回可自纠文案，无多余键返回 null */
+function extraEdgeKeyRejection(key: string, label: string, sides: Record<string, unknown>): string | null {
+    const extra = Object.keys(sides).find((side) => !EDGE_KEYS.includes(side as (typeof EDGE_KEYS)[number]))
+    return extra === undefined
+        ? null
+        : `字段 ${key}（${label}）只接受四边键 top/bottom/left/right，收到多余键 "${extra}"。请修正后重试。`
 }
 
 /** 错误文案里的字段中文名（对齐属性面板 label，帮智能体自纠） */
@@ -714,6 +716,25 @@ function layoutRejection(layout: unknown): string | null {
     return null
 }
 
+/**
+ * selector 成员类型校验（0005 收口①，写路径严格半边补齐）：桥的宽松校验只查
+ * selector 本体是对象，成员类型不符此前被 layerFilterOf 静默丢弃——过滤条件被
+ * 架空、批量面意外放大（如 type:42 丢弃后命中全部层）。改为显式拒绝，返回可自纠
+ * 错误（读路径 find_layers 的静默收敛维持不变——只读面无放大风险）。
+ */
+function selectorMemberRejection(selector: Record<string, unknown>): string | null {
+    if (selector.type !== undefined && typeof selector.type !== 'string') {
+        return `参数 selector.type 应为字符串（图层类型，同 find_layers 的 type 枚举），收到 ${describeArgValue(selector.type)}。请修正后重试。`
+    }
+    if (selector.nameIncludes !== undefined && typeof selector.nameIncludes !== 'string') {
+        return `参数 selector.nameIncludes 应为字符串（按名称含子串过滤），收到 ${describeArgValue(selector.nameIncludes)}。请修正后重试。`
+    }
+    if (selector.hasExpression !== undefined && typeof selector.hasExpression !== 'boolean') {
+        return `参数 selector.hasExpression 应为布尔值，收到 ${describeArgValue(selector.hasExpression)}。请修正后重试。`
+    }
+    return null
+}
+
 /** 批量更新条目：字段路径点串 + 新值（值域校验沿用 update_layer_spec 策略表） */
 interface BatchUpdate {
     key: string
@@ -775,6 +796,8 @@ function batchUpdateLayersDescriptor(session: EditorSession, getDocVersion: () =
                     `参数 selector 应为过滤条件对象（可选 type/nameIncludes/hasExpression，同 find_layers），收到 ${describeArgValue(selector)}。请修正后重试。`,
                 )
             }
+            const memberRejection = selectorMemberRejection(selector as Record<string, unknown>)
+            if (memberRejection !== null) return textResult(memberRejection)
             const parsed = parseBatchUpdates(args.updates)
             if ('rejection' in parsed) return textResult(parsed.rejection)
             const layoutError = args.layout === undefined ? null : layoutRejection(args.layout)
@@ -871,16 +894,70 @@ function historyToolDescriptor(
     }
 }
 
+// ---- save_template：生命周期工具（票 0005，FR-8 强制确认 + 复用宿主保存编排）----
+
 /**
- * 本票工具面（只读 4 个 + 写面，写工具在票 0003 起扩表）。getDocVersion 注入
- * docVersion 凭据源（宿主桥镜像，见 bridge.createDocVersionTracker）——execute
- * 仍只依赖 EditorSession 及其派生状态。
+ * 保存当前模板（生命周期，FR-8）：annotations.consequentialHint:true 声明重大动作
+ * ——浏览器中介在调用前强制呈现人工确认框（确认才执行、取消不落库），确认语义
+ * 属浏览器运行时，工具面只声明注解。execute 复用宿主既有保存编排（全量 PUT：
+ * name + 文档各页整存替换，含流链本地校验拦截面），编排经构造时注入
+ * （SaveTemplateOrchestration 受控接口）——本工具勿直连网络，测试以受控替身注入。
+ *
+ * stale 闸不适用（判定留痕）：FR-7 新鲜度闸保护的是「文档写」读-改-写窗口内的
+ * 并发交错；保存不触碰会话文档——载荷快照由宿主编排组装、PUT 目标是服务端记录，
+ * execute 前后本地 doc 与 docVersion 均不变（无交错窗口可保护，闸为空转）。故
+ * 不收取 docVersion 凭据、不跑 staleGuardRejection；IO 失败路径的「文档本地状态
+ * 与 docVersion 不变」由测试以文档指纹 + 版本镜像钉住。
+ *
+ * 返回：成功 = ok + saved + templateId/updatedAt（宿主回读的服务端落库凭据，
+ * 保存结果摘要的版本凭据）+ docVersion；失败 = ok:false + reason（宿主编排归因
+ * 的权威文案）+ docVersion。工具面不触碰文档，两态的本地冻结均由编排契约保证。
+ */
+function saveTemplateDescriptor(
+    getDocVersion: () => number,
+    saveTemplate: SaveTemplateOrchestration,
+): ToolDescriptor {
+    return {
+        name: 'save_template',
+        description:
+            '保存当前模板到服务端（重大动作，浏览器将先弹确认框；取消则不执行）：走宿主既有保存编排全量 PUT（name + 文档各页整存替换）。返回保存结果摘要（模板 id、服务端记录时间戳 updatedAt、docVersion）；保存失败返回失败原因，本地文档与版本不变。',
+        inputSchema: { type: 'object', properties: {} },
+        annotations: { consequentialHint: true },
+        execute: async () => {
+            const outcome = await saveTemplate()
+            if (!outcome.ok) {
+                return textResult(
+                    JSON.stringify({ ok: false, reason: outcome.reason, docVersion: getDocVersion() }),
+                )
+            }
+            return writeResult({
+                saved: true,
+                templateId: outcome.templateId,
+                updatedAt: outcome.updatedAt,
+                docVersion: getDocVersion(),
+            })
+        },
+    }
+}
+
+/**
+ * 本票工具面（只读 4 个 + 写面，写工具在票 0003 起扩表；生命周期 save_template
+ * 在票 0005 扩表）。getDocVersion 注入 docVersion 凭据源（宿主桥镜像，见
+ * bridge.createDocVersionTracker）——execute 仍只依赖 EditorSession 及其派生状态。
+ *
+ * 条件化注册（FR-8，票 0005）：save_template 仅当挂载时已有打开文档（session.
+ * store.doc 非 null）且宿主已接线保存编排（deps.saveTemplate 存在）才入列——
+ * 清单内容随挂载时文档态/接线态裁剪（无模板时不给智能体虚设的保存入口）；注册
+ * 动作仍整批（过滤发生在 adapter.start 之前，FR-1「一次性完整注册，失败整批
+ * 回滚」语义不变）。宿主侧配套：挂载时点延至首份文档打开（EditorPage
+ * openPageDocument 收口），保证生产挂载时文档态已定。
  */
 export function buildToolDescriptors(
     session: EditorSession,
     getDocVersion: () => number,
+    deps: ToolSurfaceDeps = {},
 ): readonly ToolDescriptor[] {
-    return [
+    const tools = [
         getTemplateOverviewDescriptor(session, getDocVersion),
         getLayerDetailDescriptor(session, getDocVersion),
         findLayersDescriptor(session, getDocVersion),
@@ -892,4 +969,7 @@ export function buildToolDescriptors(
         historyToolDescriptor('undo', session, getDocVersion),
         historyToolDescriptor('redo', session, getDocVersion),
     ]
+    const { saveTemplate } = deps
+    const conditional = session.store.doc !== null && saveTemplate !== undefined
+    return conditional ? [...tools, saveTemplateDescriptor(getDocVersion, saveTemplate)] : tools
 }

@@ -193,10 +193,14 @@ describe('桥闭环（MockAdapter，FR-1 工单级场景）', () => {
     it('stop 注销全部工具且幂等', async () => {
         const session = makeSession()
         const mock = new MockAdapter()
-        const handle = await startAgentTools(session, { adapters: [mock] })
+        const handle = await startAgentTools(session, {
+            adapters: [mock],
+            saveTemplate: async () => ({ ok: true, templateId: 1, updatedAt: '2026-11-24T00:00:00.000Z' }),
+        })
         // 工具面 = 只读 4 个（票 0002）+ 写面 add_layer/update_layer_spec/set_layer_expression
-        //（票 0003）+ batch_update_layers 与 undo/redo（票 0004）
-        expect(mock.registered.size).toBe(10)
+        //（票 0003）+ batch_update_layers 与 undo/redo（票 0004）+ save_template（票 0005：
+        // 条件化注册的有文档 + 已接线两半边齐备 → 入列）
+        expect(mock.registered.size).toBe(11)
 
         await handle.stop()
         expect(mock.registered.size).toBe(0)
