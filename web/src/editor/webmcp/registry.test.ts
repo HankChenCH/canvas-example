@@ -1197,7 +1197,7 @@ async function mountSaveSession(outcome: SaveTemplateOutcome) {
     const save = saveOrchestrationDouble(outcome)
     const mock = new MockAdapter()
     const handle = await startAgentTools(session, { adapters: [mock], saveTemplate: save.save })
-    return { save, mock, handle }
+    return { session, save, mock, handle }
 }
 
 describe('FR-8 生命周期：save_template 走宿主保存编排（consequentialHint 强确认）', () => {
@@ -1226,6 +1226,28 @@ describe('FR-8 生命周期：save_template 走宿主保存编排（consequentia
         })
         // 保存非文档写：docVersion 不变（无凭据收取、无 stale 闸——判定见描述符注释）
         expect(result.docVersion).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('保存编排 IO 失败：返回失败原因，文档指纹、undo 栈与 docVersion 全冻结（无部分写入）', async () => {
+        const { session, save, mock, handle } = await mountSaveSession({
+            ok: false,
+            reason: '网络超时（模拟）',
+        })
+        const tool = mock.registered.get('save_template')!
+        const versionBefore = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const stepsBefore = session.store.history.length
+
+        const result = parseResultText(await tool.execute({}, callContext()))
+        expect(save.calls()).toBe(1)
+        // 失败原因 = 宿主编排归因的权威文案，原样转发（期望 = 替身预设字面量）
+        expect(result).toMatchObject({ ok: false, reason: '网络超时（模拟）' })
+        // 本地状态与版本双冻结：文档指纹逐字节不变、无 undo 步、版本镜像不动
+        expect(result.docVersion).toBe(versionBefore)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(session.store.history.length).toBe(stepsBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
         await handle.stop()
     })
 })
