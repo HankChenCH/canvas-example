@@ -408,8 +408,9 @@ type FieldValuePolicy =
     | { kind: 'padding' }
     | { kind: 'border' }
 
-/** 内边距/边框的四边键（内核 Padding/Border 严格形态的键面） */
-const BORDER_SIDES = ['top', 'bottom', 'left', 'right'] as const
+/** 内边距/边框共用的四边键（内核 Padding/Border 严格形态的键面；原名 BORDER_SIDES
+ *  不覆盖 padding 用途，0005 收口③更名通用化） */
+const EDGE_KEYS = ['top', 'bottom', 'left', 'right'] as const
 
 /** 点串键 → 值策略（覆盖当前内核样式键面的全部键；新增键未入表则放行给内核） */
 const FIELD_VALUE_POLICIES: Readonly<Record<string, FieldValuePolicy>> = {
@@ -469,17 +470,13 @@ function valuePolicyRejection(key: string, value: unknown): string | null {
                 return `字段 ${key}（${label}）应为恰含四边的对象 {top,bottom,left,right}（每边有限数值），收到 ${describeArgValue(value)}。请修正后重试。`
             }
             const sides = value as Record<string, unknown>
-            for (const side of BORDER_SIDES) {
+            for (const side of EDGE_KEYS) {
                 const sideValue = sides[side]
                 if (typeof sideValue !== 'number' || !Number.isFinite(sideValue)) {
                     return `字段 ${key}（${label}）的 ${side} 边应为有限数值，收到 ${describeArgValue(sideValue)}。四边形态 {top,bottom,left,right}；可用 get_layer_detail 读取现值后改。`
                 }
             }
-            const extra = Object.keys(sides).find((side) => !BORDER_SIDES.includes(side as (typeof BORDER_SIDES)[number]))
-            if (extra !== undefined) {
-                return `字段 ${key}（${label}）只接受四边键 top/bottom/left/right，收到多余键 "${extra}"。请修正后重试。`
-            }
-            return null
+            return extraEdgeKeyRejection(key, label, sides)
         }
         case 'border': {
             // 内核 Border 严格形态：四边各为 BorderSide{width 整数,color} 或 null
@@ -487,7 +484,7 @@ function valuePolicyRejection(key: string, value: unknown): string | null {
                 return `字段 ${key}（${label}）应为恰含四边的对象，每边为 {width,color} 或 null（无边框），收到 ${describeArgValue(value)}。请修正后重试。`
             }
             const sides = value as Record<string, unknown>
-            for (const side of BORDER_SIDES) {
+            for (const side of EDGE_KEYS) {
                 const sideValue = sides[side]
                 if (sideValue === null) continue
                 if (typeof sideValue !== 'object' || Array.isArray(sideValue)) {
@@ -504,13 +501,18 @@ function valuePolicyRejection(key: string, value: unknown): string | null {
                     return `字段 ${key}（${label}）的 ${side} 边形态不符：${shapeError}。边框对象 {width,color} 或 null；可用 get_layer_detail 读取现值后改。`
                 }
             }
-            const extra = Object.keys(sides).find((side) => !BORDER_SIDES.includes(side as (typeof BORDER_SIDES)[number]))
-            if (extra !== undefined) {
-                return `字段 ${key}（${label}）只接受四边键 top/bottom/left/right，收到多余键 "${extra}"。请修正后重试。`
-            }
-            return null
+            return extraEdgeKeyRejection(key, label, sides)
         }
     }
+}
+
+/** 四边对象多余键检测（padding/border 同形校验共用，0005 收口③合并）：多余键
+ *  返回可自纠文案，无多余键返回 null */
+function extraEdgeKeyRejection(key: string, label: string, sides: Record<string, unknown>): string | null {
+    const extra = Object.keys(sides).find((side) => !EDGE_KEYS.includes(side as (typeof EDGE_KEYS)[number]))
+    return extra === undefined
+        ? null
+        : `字段 ${key}（${label}）只接受四边键 top/bottom/left/right，收到多余键 "${extra}"。请修正后重试。`
 }
 
 /** 错误文案里的字段中文名（对齐属性面板 label，帮智能体自纠） */
