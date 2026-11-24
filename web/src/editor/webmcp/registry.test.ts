@@ -1032,6 +1032,38 @@ describe('FR-5 批量：batch_update_layers 条件选层单事务生效', () => 
         await handle.stop()
     })
 
+    it('0005 收口②：updates 校验在后位层失败为交错拒绝——前位已过校验层零写入（指纹断言）', async () => {
+        // 文档层序 [底图, 标题, 表格, 姓名, 电话] → 大纲视觉序（matched 序）
+        // [电话 layers/4, 姓名 layers/3, 表格 layers/2, 标题 layers/1, 底图 layers/0]：
+        // 空 selector 命中全部层，fontSize 打到第 3 位（表格，TableLayer 无字体键面）
+        // 拒绝——电话/姓名已过校验但必须零写入（校验全过才进写，无交错态）
+        const session = makeSession([
+            imageLayerFixture(),
+            textLayerFixture({ name: '标题', font: '宋体', fontSize: 16 }),
+            createTemplateTable({ rowsPath: 'rows' }),
+            textLayerFixture({ name: '姓名', font: '黑体', fontSize: 20 }),
+            textLayerFixture({ name: '电话', font: '楷体', fontSize: 24 }),
+        ])
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock] })
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const stepsBefore = session.store.history.length
+
+        const text = (
+            await mock.registered
+                .get('batch_update_layers')!
+                .execute({ docVersion: fresh, selector: {}, updates: [{ key: 'fontSize', value: 24 }] }, callContext())
+        ).content[0]!.text
+        expect(text).toContain('layers/2')
+        expect(text).toMatch(/TableLayer.*不支持字段 "fontSize"|不支持字段 "fontSize".*TableLayer|（TableLayer）不支持字段/)
+        // 前位层零写入：文档指纹逐字节不变（电话/姓名的字体字号原样）、undo 栈零步
+        expect(JSON.stringify(session.store.doc), '前位已过校验层零写入（无交错态）').toBe(docBefore)
+        expect(session.store.history.length).toBe(stepsBefore)
+        expect(await currentDocVersion(mock)).toBe(fresh)
+        await handle.stop()
+    })
+
     it('FR-7 首闸覆盖批量：过期 docVersion 整批拒绝、文档指纹冻结、无部分写入', async () => {
         const { session, mock, handle } = await mountBatchSession()
         const fresh = await currentDocVersion(mock)
