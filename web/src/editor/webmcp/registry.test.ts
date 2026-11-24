@@ -468,3 +468,36 @@ describe('FR-3 写面：add_layer 新增文本层（锚点+偏移定位）', () 
         await handle.stop()
     })
 })
+
+describe('FR-7 写前 docVersion 过期拒绝（stale state rejection）', () => {
+    it('持过期版本提交 add_layer：拒绝、返回当前版本与重读指引、无部分写入', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+
+        // 用户手动改动：版本前进（独立于工具面的内核直写，模拟面板编辑）
+        session.updateSpec(['layers', 1], ['name'], '日期改')
+        const current = await currentDocVersion(mock)
+        expect(current).toBe(fresh + 1)
+
+        const stepsBefore = session.store.history.length
+        const layersBefore = session.store.doc!.layers.length
+        const resultText = (
+            await mock.registered
+                .get('add_layer')!
+                .execute(
+                    { docVersion: fresh, type: 'TextLayer', name: '姓名', anchor: 'top', x: 0, y: 0 },
+                    callContext(),
+                )
+        ).content[0]!.text
+        expect(resultText).toMatch(/拒绝/)
+        expect(resultText).toContain(`docVersion=${current}`)
+        expect(resultText).toMatch(/get_template_overview/)
+
+        // 无部分写入：图层清单、历史、版本全部保持调用前状态
+        expect(session.store.doc!.layers).toHaveLength(layersBefore)
+        expect(session.store.doc!.layers.map((l) => l.name)).toEqual(['底图', '日期改'])
+        expect(session.store.history.length).toBe(stepsBefore)
+        expect(await currentDocVersion(mock)).toBe(current)
+        await handle.stop()
+    })
+})

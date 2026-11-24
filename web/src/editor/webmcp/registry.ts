@@ -22,7 +22,7 @@ import {
     type LayerType,
 } from '@hankchen/canvas-editor'
 
-import { formatLayerAddress, parseLayerAddress } from './selectors'
+import { formatLayerAddress, parseLayerAddress, staleWriteRejection } from './selectors'
 import type { ToolDescriptor, ToolResult } from './types'
 
 /** 标准化结果快捷构造（本工具面只产单文本段） */
@@ -33,6 +33,15 @@ function textResult(text: string): ToolResult {
 /** 写工具成功结果：ok 标志 + 落库事实（path/position/docVersion）的 JSON 文本段 */
 function writeResult(payload: Record<string, unknown>): ToolResult {
     return textResult(JSON.stringify({ ok: true, ...payload }))
+}
+
+/**
+ * 写工具新鲜度守卫（FR-7，写面共用首闸）：在任何文档触碰之前校验调用方携带的
+ * docVersion——过期即拒绝（返回当前版本与重读指引），文档与版本零变更
+ * （无部分写入）。新鲜返回 null 放行（判定与文案出自 selectors.staleWriteRejection）。
+ */
+function staleGuardRejection(args: Record<string, unknown>, getDocVersion: () => number): string | null {
+    return staleWriteRejection(args.docVersion as number, getDocVersion())
 }
 
 /** 只读大纲节点 → 机器地址摘要（JSON 友好平铺；无表达式/子树时省键） */
@@ -322,6 +331,8 @@ function addLayerDescriptor(session: EditorSession, getDocVersion: () => number)
             required: ['docVersion', 'type', 'anchor'],
         },
         execute: async (args) => {
+            const stale = staleGuardRejection(args, getDocVersion)
+            if (stale !== null) return textResult(stale)
             const doc = session.store.doc
             if (doc === null) {
                 return textResult('当前无打开模板，无法新增图层。请先打开模板后重试。')
