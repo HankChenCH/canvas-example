@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
     EditorSession,
+    createTemplateTable,
     layerBoxByPath,
     type Canvas,
     type FrameScheduler,
@@ -589,6 +590,104 @@ describe('FR-3 写面：update_layer_spec 逐字段改属性', () => {
                 .execute({ docVersion: fresh, path: 'layers/9', key: 'fontSize', value: 32 }, callContext())
         ).content[0]!.text
         expect(text).toMatch(/无对应图层|find_layers/)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+})
+
+describe('FR-4 写面：set_layer_expression 接线/清除表达式', () => {
+    it('接线 {{student.name}}：表达式生效且值字段镜像原文，属性读取立即反映', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+
+        const result = parseResultText(
+            await mock.registered
+                .get('set_layer_expression')!
+                .execute({ docVersion: fresh, path: 'layers/1', expression: '{{student.name}}' }, callContext()),
+        )
+        expect(result).toMatchObject({ ok: true, path: 'layers/1', expression: '{{student.name}}' })
+        expect(result.docVersion).toBe(fresh + 1)
+
+        // 内核标记语义：值字段恒镜像表达式原文（Text.text）
+        const layer = session.store.doc!.layers[1] as { expression: string | null; text: string }
+        expect(layer.expression).toBe('{{student.name}}')
+        expect(layer.text).toBe('{{student.name}}')
+
+        const detail = parseResultText(
+            await mock.registered.get('get_layer_detail')!.execute({ path: 'layers/1' }, callContext()),
+        )
+        expect((detail.layer as { expression: string }).expression).toBe('{{student.name}}')
+        await handle.stop()
+    })
+
+    it('置 null 清除：还原静态文本（值字段保持现值退字面）', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const wireVersion = await currentDocVersion(mock)
+        await mock.registered
+            .get('set_layer_expression')!
+            .execute({ docVersion: wireVersion, path: 'layers/1', expression: '{{student.name}}' }, callContext())
+        const wired = await currentDocVersion(mock)
+
+        const result = parseResultText(
+            await mock.registered
+                .get('set_layer_expression')!
+                .execute({ docVersion: wired, path: 'layers/1', expression: null }, callContext()),
+        )
+        expect(result).toMatchObject({ ok: true, path: 'layers/1', expression: null })
+        const layer = session.store.doc!.layers[1] as { expression: string | null; text: string }
+        expect(layer.expression).toBeNull()
+        expect(layer.text, '清除后静态文本 = 接线期间的镜像值').toBe('{{student.name}}')
+        await handle.stop()
+    })
+
+    it('FR-6：单次 set_layer_expression 恰一步历史，undo 一次解除接线', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const stepsBefore = session.store.history.length
+
+        await mock.registered
+            .get('set_layer_expression')!
+            .execute({ docVersion: fresh, path: 'layers/1', expression: '{{student.name}}' }, callContext())
+        expect(session.store.history.length - stepsBefore, '单次写调用恰一步历史').toBe(1)
+
+        session.undo()
+        const layer = session.store.doc!.layers[1] as { expression: string | null }
+        expect(layer.expression).toBeNull()
+        await handle.stop()
+    })
+
+    it('非内容层（表格）返回可自纠错误，文档与版本不变（内核对表静默空转，工具层先行拦下）', async () => {
+        const session = makeSession([createTemplateTable({ rowsPath: 'rows' })])
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock] })
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        const text = (
+            await mock.registered
+                .get('set_layer_expression')!
+                .execute({ docVersion: fresh, path: 'layers/0', expression: '{{student.name}}' }, callContext())
+        ).content[0]!.text
+        expect(text).toMatch(/不支持.*表达式|内容层/)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('expression 既非字符串也非 null 返回可自纠错误，文档不变', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        const text = (
+            await mock.registered
+                .get('set_layer_expression')!
+                .execute({ docVersion: fresh, path: 'layers/1', expression: 42 }, callContext())
+        ).content[0]!.text
+        expect(text).toMatch(/expression/)
         expect(JSON.stringify(session.store.doc)).toBe(docBefore)
         expect(await currentDocVersion(mock)).toBe(versionBefore)
         await handle.stop()

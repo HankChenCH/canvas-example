@@ -23,6 +23,7 @@ import {
     type ExpressionSchemaNode,
     type Layer,
     type LayerOutlineNode,
+    type LayerPath,
     type LayerType,
 } from '@hankchen/canvas-editor'
 
@@ -492,37 +493,101 @@ function updateLayerSpecDescriptor(session: EditorSession, getDocVersion: () => 
             required: ['docVersion', 'path', 'key', 'value'],
         },
         execute: async (args) => {
-            const stale = staleGuardRejection(args, getDocVersion)
-            if (stale !== null) return textResult(stale)
-            const doc = session.store.doc
-            if (doc === null) {
-                return textResult('当前无打开模板，无法修改图层属性。请先打开模板后重试。')
-            }
-            const raw = String(args.path)
-            const path = parseLayerAddress(raw)
-            if (path === null) {
-                return textResult(
-                    `图层地址语法不符："${raw}"。地址形如 layers/0 或 layers/1/rows/2/…（见 get_template_overview 大纲的 address），请修正后重试。`,
-                )
-            }
-            const layer = resolveLayer(doc, path)
-            if (layer === null) {
-                return textResult(`图层地址 "${raw}" 在当前模板无对应图层。可调 find_layers 获取有效 path 清单后再试。`)
-            }
+            const target = resolveWriteTarget(args, session, getDocVersion)
+            if ('rejection' in target) return textResult(target.rejection)
+            const { path, layer } = target
             const key = String(args.key)
-            const segments = key.split('.')
             const legalKeys = legalStyleKeys(layer)
-            const keyIsLegal = legalKeys.includes(key)
-            if (!keyIsLegal) {
+            if (!legalKeys.includes(key)) {
                 const legal = legalKeys.length > 0 ? legalKeys.join('、') : '（该图层类型无样式字段）'
                 return textResult(
-                    `图层 ${raw}（${layer.type}）不支持字段 "${key}"。合法键面：${legal}。可用 get_layer_detail 读取现值后再改。`,
+                    `图层 ${formatLayerAddress(path)}（${layer.type}）不支持字段 "${key}"。合法键面：${legal}。可用 get_layer_detail 读取现值后再改。`,
                 )
             }
             const valueRejection = valuePolicyRejection(key, args.value)
             if (valueRejection !== null) return textResult(valueRejection)
-            session.updateSpec(path, segments, args.value)
+            session.updateSpec(path, key.split('.'), args.value)
             return writeResult({ path: formatLayerAddress(path), key, value: args.value, docVersion: getDocVersion() })
+        },
+    }
+}
+
+/** 按路径寻址的写工具共用前置链结果：拒绝文案或解析产物 */
+type WriteTargetResolution =
+    | { rejection: string }
+    | { path: LayerPath; layer: Layer; address: string }
+
+/**
+ * 按路径寻址的写工具共用前置链（update_layer_spec / set_layer_expression 同门）：
+ * 新鲜度守卫（FR-7 首闸）→ 无文档 → 地址语法 → 图层存在，逐级返回可自纠拒绝
+ * 文案；全过返回解析产物。任何拒绝都发生在 session 写调用之前（无部分写入）。
+ */
+function resolveWriteTarget(
+    args: Record<string, unknown>,
+    session: EditorSession,
+    getDocVersion: () => number,
+): WriteTargetResolution {
+    const stale = staleGuardRejection(args, getDocVersion)
+    if (stale !== null) return { rejection: stale }
+    const doc = session.store.doc
+    if (doc === null) return { rejection: '当前无打开模板，无法执行写操作。请先打开模板后重试。' }
+    const raw = String(args.path)
+    const path = parseLayerAddress(raw)
+    if (path === null) {
+        return {
+            rejection: `图层地址语法不符："${raw}"。地址形如 layers/0 或 layers/1/rows/2/…（见 get_template_overview 大纲的 address），请修正后重试。`,
+        }
+    }
+    const layer = resolveLayer(doc, path)
+    if (layer === null) {
+        return { rejection: `图层地址 "${raw}" 在当前模板无对应图层。可调 find_layers 获取有效 path 清单后再试。` }
+    }
+    return { path, layer, address: formatLayerAddress(path) }
+}
+
+/** 表达式接线面（内核 updateDataExpression 只对三内容层生效，其余静默空转——工具层先行拦下） */
+const EXPRESSION_CONTENT_TYPES: ReadonlySet<string> = new Set(['TextLayer', 'ImageLayer', 'QrCodeLayer'])
+
+/**
+ * 接线/清除数据字段表达式（写）：expression = '{{字段}}' 原文打标（值字段恒镜像
+ * 原文），null 解标（值字段保持现值退字面 = 还原静态文本）——内核
+ * updateDataExpression 语义，单事务 = 一步撤销。仅三内容层生效；表格子树返回
+ * 可自纠错误（内核对表静默空转，工具层不得让智能体误以为成功）。须携带
+ * docVersion。
+ */
+function setLayerExpressionDescriptor(session: EditorSession, getDocVersion: () => number): ToolDescriptor {
+    return {
+        name: 'set_layer_expression',
+        description:
+            "给图层接线/清除 {{字段}} 数据表达式（写）：expression 传 '{{student.name}}' 这类插值原文即接线（值字段镜像原文，批量渲染时求值替换）；传 null 即清除并还原静态文本（值保持现值）。仅文本/图片/二维码内容层支持，表格容器不支持。单事务落库 = 一步撤销；须携带 docVersion，过期将被拒绝。",
+        inputSchema: {
+            type: 'object',
+            properties: {
+                docVersion: { type: 'number', description: '新鲜度凭据：最近一次读取概览时的 docVersion' },
+                path: { type: 'string', description: '图层机器地址，如 layers/0' },
+                expression: {
+                    description: "表达式原文（如 '{{student.name}}'）接线；null 清除。字段名见 get_datasource_fields 的 path",
+                },
+            },
+            required: ['docVersion', 'path', 'expression'],
+        },
+        execute: async (args) => {
+            const target = resolveWriteTarget(args, session, getDocVersion)
+            if ('rejection' in target) return textResult(target.rejection)
+            const { path, layer, address } = target
+            if (!EXPRESSION_CONTENT_TYPES.has(layer.type)) {
+                return textResult(
+                    `图层 ${address}（${layer.type}）不支持表达式接线：仅文本层（TextLayer）、图片层（ImageLayer）、二维码层（QrCodeLayer）可接 {{字段}}。可用 find_layers 找内容层后再试。`,
+                )
+            }
+            if (args.expression !== null && typeof args.expression !== 'string') {
+                return textResult(
+                    `参数 expression 应为表达式字符串（如 '{{student.name}}'）或 null（清除），收到 ${describeArgValue(args.expression)}。请修正后重试。`,
+                )
+            }
+            const expression = args.expression as string | null
+            session.updateDataExpression(path, expression)
+            return writeResult({ path: address, expression, docVersion: getDocVersion() })
         },
     }
 }
@@ -543,5 +608,6 @@ export function buildToolDescriptors(
         getDatasourceFieldsDescriptor(session, getDocVersion),
         addLayerDescriptor(session, getDocVersion),
         updateLayerSpecDescriptor(session, getDocVersion),
+        setLayerExpressionDescriptor(session, getDocVersion),
     ]
 }
