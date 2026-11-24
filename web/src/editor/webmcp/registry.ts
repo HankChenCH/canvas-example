@@ -9,21 +9,44 @@
  * 且调用不推进 docVersion；round 1 写面 6 个与 save_template 在票 0003–0005 扩表。
  */
 import {
+    ANCHORS,
+    HORIZONTAL_ALIGNS,
     LAYER_TYPES,
+    STYLE_FIELD_KEYS_BY_TYPE,
+    VERTICAL_ALIGNS,
+    addRootLayerInDraft,
     buildLayerOutline,
     resolveLayer,
     schemaChildEntries,
+    type Anchor,
     type EditorSession,
     type ExpressionSchemaNode,
+    type Layer,
     type LayerOutlineNode,
+    type LayerPath,
+    type LayerType,
 } from '@hankchen/canvas-editor'
 
-import { formatLayerAddress, parseLayerAddress } from './selectors'
+import { formatLayerAddress, parseLayerAddress, staleWriteRejection } from './selectors'
 import type { ToolDescriptor, ToolResult } from './types'
 
 /** 标准化结果快捷构造（本工具面只产单文本段） */
 function textResult(text: string): ToolResult {
     return { content: [{ type: 'text', text }] }
+}
+
+/** 写工具成功结果：ok 标志 + 落库事实（path/position/docVersion）的 JSON 文本段 */
+function writeResult(payload: Record<string, unknown>): ToolResult {
+    return textResult(JSON.stringify({ ok: true, ...payload }))
+}
+
+/**
+ * 写工具新鲜度守卫（FR-7，写面共用首闸）：在任何文档触碰之前校验调用方携带的
+ * docVersion——过期即拒绝（返回当前版本与重读指引），文档与版本零变更
+ * （无部分写入）。新鲜返回 null 放行（判定与文案出自 selectors.staleWriteRejection）。
+ */
+function staleGuardRejection(args: Record<string, unknown>, getDocVersion: () => number): string | null {
+    return staleWriteRejection(args.docVersion as number, getDocVersion())
 }
 
 /** 只读大纲节点 → 机器地址摘要（JSON 友好平铺；无表达式/子树时省键） */
@@ -210,6 +233,11 @@ function isArraySchemaNode(node: ExpressionSchemaNode): boolean {
     return node.type === 'array' || node.items !== undefined
 }
 
+/** 空对象分支节点判定（type:object 且无 properties）：分支命名空间不是叶子字段 */
+function isEmptyObjectSchemaNode(node: ExpressionSchemaNode): boolean {
+    return node.type === 'object' && schemaChildEntries(node).entries.length === 0
+}
+
 /**
  * 数据源 schema 形状树 → 点路径字段清单：复用内核 schemaChildEntries 一层下钻
  * 原语（声明序；数组节点收敛叶子），分支节点递归平铺、叶子节点入列——点路径
@@ -223,6 +251,9 @@ function flattenSchemaFields(
     for (const entry of schemaChildEntries(node).entries) {
         const path = prefix === '' ? entry.key : `${prefix}.${entry.key}`
         if (isArraySchemaNode(entry.node)) continue
+        // 空对象分支节点与数组同口径跳过（0002 评审②）：引用分支节点本身在求值器
+        // 渲染空白，字段清单不得怂恿智能体写渲染为空白的表达式
+        if (isEmptyObjectSchemaNode(entry.node)) continue
         if (schemaChildEntries(entry.node).entries.length === 0) {
             fields.push({
                 path,
@@ -270,10 +301,309 @@ function getDatasourceFieldsDescriptor(session: EditorSession, getDocVersion: ()
     }
 }
 
+/** add_layer 可选尺寸校验：新层须可见可命中（内核 0×0 无法命中/抓取），正整数 */
+function invalidSizeRejection(value: unknown, label: string): string | null {
+    if (value === undefined) return null
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+        return `参数 ${label} 应为正整数像素（内核缺省形态 200×60，新层须可见可命中），收到 ${describeArgValue(value)}。请修正后重试。`
+    }
+    return null
+}
+
+/** 写工具错误描述里的人类可读值型（与桥 describeValue 同形，本文件内独立小帮手） */
+function describeArgValue(value: unknown): string {
+    if (value === null) return 'null'
+    if (Array.isArray(value)) return 'array'
+    return typeof value
+}
+
 /**
- * 本票工具面（只读 4 个）。getDocVersion 注入 docVersion 凭据源（宿主桥镜像，
- * 见 bridge.createDocVersionTracker）——execute 仍只依赖 EditorSession 及其派生
- * 状态。
+ * 新增文本图层（写，round 1 限文本类）：单事务 = 一步撤销（transact + 内核
+ * addRootLayerInDraft——置顶 priority = min−1、push 数组尾，与面板「新增」
+ * 同管线），落位 = 九锚点 + x/y 偏移（内核 Position {anchor,x,y} 语义：盒左上
+ * = 锚点偏移 + 偏移量），可选 width/height 覆盖缺省形态。落库后自动选中新层
+ * （面板新增同 UX），返回新 path。须携带 docVersion 新鲜度凭据。
+ */
+function addLayerDescriptor(session: EditorSession, getDocVersion: () => number): ToolDescriptor {
+    return {
+        name: 'add_layer',
+        description:
+            '新增文本图层（写）：type round 1 仅支持文本层 TextLayer；anchor 为九锚点（相对画布定位），x/y 为自锚点的像素偏移；可选 width/height 覆盖缺省尺寸 200×60。单事务落库 = 一步撤销；须携带 docVersion（get_template_overview 返回的当前版本），过期将被拒绝。返回新图层 path。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                docVersion: { type: 'number', description: '新鲜度凭据：最近一次读取概览时的 docVersion' },
+                type: { type: 'string', enum: ['TextLayer'], description: '图层类型（round 1 仅文本层）' },
+                name: { type: 'string', description: '图层名（缺省空串）' },
+                anchor: { type: 'string', enum: ANCHORS, description: '九锚点定位锚' },
+                x: { type: 'number', description: '自锚点的水平偏移（缺省 0）' },
+                y: { type: 'number', description: '自锚点的垂直偏移（缺省 0）' },
+                width: { type: 'number', description: '可选宽度（正整数像素，缺省 200）' },
+                height: { type: 'number', description: '可选高度（正整数像素，缺省 60）' },
+            },
+            required: ['docVersion', 'type', 'anchor'],
+        },
+        execute: async (args) => {
+            const stale = staleGuardRejection(args, getDocVersion)
+            if (stale !== null) return textResult(stale)
+            const doc = session.store.doc
+            if (doc === null) {
+                return textResult('当前无打开模板，无法新增图层。请先打开模板后重试。')
+            }
+            const sizeRejection = invalidSizeRejection(args.width, 'width') ?? invalidSizeRejection(args.height, 'height')
+            if (sizeRejection !== null) return textResult(sizeRejection)
+            const position: { anchor: Anchor; x: number; y: number } = {
+                anchor: args.anchor as Anchor,
+                x: typeof args.x === 'number' ? args.x : 0,
+                y: typeof args.y === 'number' ? args.y : 0,
+            }
+            const name = typeof args.name === 'string' ? args.name : ''
+            const width = args.width as number | undefined
+            const height = args.height as number | undefined
+
+            let newIndex = -1
+            session.store.transact((draft) => {
+                newIndex = addRootLayerInDraft(draft, args.type as LayerType)
+                const layer = draft.layers[newIndex]!
+                layer.name = name
+                layer.position = position
+                if (width !== undefined) layer.shape.width = width
+                if (height !== undefined) layer.shape.height = height
+            })
+            session.setSelection(['layers', newIndex])
+            return writeResult({
+                path: formatLayerAddress(['layers', newIndex]),
+                name,
+                type: args.type,
+                position,
+                docVersion: getDocVersion(),
+            })
+        },
+    }
+}
+
+// ---- update_layer_spec：逐字段改属性（键面白名单 + 值域策略）----
+
+/** 字段值策略（内核 updateSpec 透传，取值策略由注册表层负责——spec 实现决策 5）。
+ *  值域权威 = editor-vue 属性面板 fieldSchema（fontSize 正整数≥1、shape.width/height
+ *  非负整数、lineHeight≥0、align 用内核领域常量）。 */
+type FieldValuePolicy =
+    | { kind: 'int'; min?: number }
+    | { kind: 'number'; min?: number }
+    | { kind: 'enum'; domain: readonly string[] }
+    | { kind: 'boolean' }
+    | { kind: 'string' }
+    | { kind: 'nullableString' }
+    | { kind: 'object' }
+
+/** 点串键 → 值策略（覆盖当前内核样式键面的全部键；新增键未入表则放行给内核） */
+const FIELD_VALUE_POLICIES: Readonly<Record<string, FieldValuePolicy>> = {
+    fontSize: { kind: 'int', min: 1 },
+    'shape.width': { kind: 'int', min: 0 },
+    'shape.height': { kind: 'int', min: 0 },
+    angle: { kind: 'int' },
+    'shape.lineHeight': { kind: 'number', min: 0 },
+    'align.horizontal': { kind: 'enum', domain: HORIZONTAL_ALIGNS },
+    'align.vertical': { kind: 'enum', domain: VERTICAL_ALIGNS },
+    autowrap: { kind: 'boolean' },
+    font: { kind: 'string' },
+    fontColor: { kind: 'string' },
+    'shape.backgroundColor': { kind: 'nullableString' },
+    'shape.padding': { kind: 'object' },
+    'shape.border': { kind: 'object' },
+}
+
+/** 值对策略的越界判定（违规返回可自纠文案，合规返回 null） */
+function valuePolicyRejection(key: string, value: unknown): string | null {
+    const policy = FIELD_VALUE_POLICIES[key]
+    if (policy === undefined) return null
+    const label = FIELD_LABELS[key] ?? key
+    switch (policy.kind) {
+        case 'int':
+            if (typeof value !== 'number' || !Number.isInteger(value) || (policy.min !== undefined && value < policy.min)) {
+                return `字段 ${key}（${label}）应为整数${policy.min !== undefined ? `且 ≥ ${policy.min}` : ''}，收到 ${describeArgValue(value)}。请修正后重试。`
+            }
+            return null
+        case 'number':
+            if (typeof value !== 'number' || !Number.isFinite(value) || (policy.min !== undefined && value < policy.min)) {
+                return `字段 ${key}（${label}）应为有限数值${policy.min !== undefined ? `且 ≥ ${policy.min}` : ''}，收到 ${describeArgValue(value)}。请修正后重试。`
+            }
+            return null
+        case 'enum':
+            if (typeof value !== 'string' || !policy.domain.includes(value)) {
+                return `字段 ${key}（${label}）应为 ${policy.domain.join(' | ')} 之一，收到 ${describeArgValue(value)}。请修正后重试。`
+            }
+            return null
+        case 'boolean':
+            if (typeof value !== 'boolean') {
+                return `字段 ${key}（${label}）应为布尔值，收到 ${describeArgValue(value)}。请修正后重试。`
+            }
+            return null
+        case 'string':
+            if (typeof value !== 'string') {
+                return `字段 ${key}（${label}）应为字符串，收到 ${describeArgValue(value)}。请修正后重试。`
+            }
+            return null
+        case 'nullableString':
+            if (value !== null && typeof value !== 'string') {
+                return `字段 ${key}（${label}）应为颜色串或 null（清除），收到 ${describeArgValue(value)}。请修正后重试。`
+            }
+            return null
+        case 'object':
+            if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+                return `字段 ${key}（${label}）应为对象，收到 ${describeArgValue(value)}。请修正后重试。`
+            }
+            return null
+    }
+}
+
+/** 错误文案里的字段中文名（对齐属性面板 label，帮智能体自纠） */
+const FIELD_LABELS: Readonly<Record<string, string>> = {
+    fontSize: '字号',
+    'shape.width': '宽',
+    'shape.height': '高',
+    angle: '旋转角',
+    'shape.lineHeight': '行高倍数',
+    'align.horizontal': '水平对齐',
+    'align.vertical': '垂直对齐',
+    autowrap: '自动换行',
+    font: '字体',
+    fontColor: '字色',
+    'shape.backgroundColor': '背景色',
+    'shape.padding': '内边距',
+    'shape.border': '边框',
+}
+
+/** 图层类型的合法键面点串清单（错误文案引用，帮智能体自纠） */
+function legalStyleKeys(layer: Layer): string[] {
+    return STYLE_FIELD_KEYS_BY_TYPE[layer.type].map((segments) => segments.join('.'))
+}
+
+/**
+ * 逐字段修改图层样式属性（写）：key 为图层内字段路径点串，键面 = 内核样式
+ * 字段适用面 STYLE_FIELD_KEYS_BY_TYPE（按图层类型查表——内核 updateSpec 对
+ * 悬空键照写不误，工具层必须先行拦下非法键）；值域按属性面板策略表校验。
+ * 校验全过才进 session.updateSpec（单事务 = 一步撤销）。须携带 docVersion。
+ */
+function updateLayerSpecDescriptor(session: EditorSession, getDocVersion: () => number): ToolDescriptor {
+    return {
+        name: 'update_layer_spec',
+        description:
+            '逐字段修改图层样式属性（写）：key 为图层内字段路径的点串（如 fontSize、fontColor、align.horizontal、shape.width），仅接受该图层类型的合法样式键（错误时列出全部可选项）；数值键按属性面板值域校验（fontSize 正整数 ≥1、shape.width/height 非负整数等）。单事务落库 = 一步撤销；须携带 docVersion，过期将被拒绝。',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                docVersion: { type: 'number', description: '新鲜度凭据：最近一次读取概览时的 docVersion' },
+                path: { type: 'string', description: '图层机器地址，如 layers/0' },
+                key: { type: 'string', description: '字段路径点串，如 fontSize、align.horizontal' },
+                value: { description: '字段新值（类型随字段；shape.backgroundColor 允许 null 清除）' },
+            },
+            required: ['docVersion', 'path', 'key', 'value'],
+        },
+        execute: async (args) => {
+            const target = resolveWriteTarget(args, session, getDocVersion)
+            if ('rejection' in target) return textResult(target.rejection)
+            const { path, layer } = target
+            const key = String(args.key)
+            const legalKeys = legalStyleKeys(layer)
+            if (!legalKeys.includes(key)) {
+                const legal = legalKeys.length > 0 ? legalKeys.join('、') : '（该图层类型无样式字段）'
+                return textResult(
+                    `图层 ${formatLayerAddress(path)}（${layer.type}）不支持字段 "${key}"。合法键面：${legal}。可用 get_layer_detail 读取现值后再改。`,
+                )
+            }
+            const valueRejection = valuePolicyRejection(key, args.value)
+            if (valueRejection !== null) return textResult(valueRejection)
+            session.updateSpec(path, key.split('.'), args.value)
+            return writeResult({ path: formatLayerAddress(path), key, value: args.value, docVersion: getDocVersion() })
+        },
+    }
+}
+
+/** 按路径寻址的写工具共用前置链结果：拒绝文案或解析产物 */
+type WriteTargetResolution =
+    | { rejection: string }
+    | { path: LayerPath; layer: Layer; address: string }
+
+/**
+ * 按路径寻址的写工具共用前置链（update_layer_spec / set_layer_expression 同门）：
+ * 新鲜度守卫（FR-7 首闸）→ 无文档 → 地址语法 → 图层存在，逐级返回可自纠拒绝
+ * 文案；全过返回解析产物。任何拒绝都发生在 session 写调用之前（无部分写入）。
+ */
+function resolveWriteTarget(
+    args: Record<string, unknown>,
+    session: EditorSession,
+    getDocVersion: () => number,
+): WriteTargetResolution {
+    const stale = staleGuardRejection(args, getDocVersion)
+    if (stale !== null) return { rejection: stale }
+    const doc = session.store.doc
+    if (doc === null) return { rejection: '当前无打开模板，无法执行写操作。请先打开模板后重试。' }
+    const raw = String(args.path)
+    const path = parseLayerAddress(raw)
+    if (path === null) {
+        return {
+            rejection: `图层地址语法不符："${raw}"。地址形如 layers/0 或 layers/1/rows/2/…（见 get_template_overview 大纲的 address），请修正后重试。`,
+        }
+    }
+    const layer = resolveLayer(doc, path)
+    if (layer === null) {
+        return { rejection: `图层地址 "${raw}" 在当前模板无对应图层。可调 find_layers 获取有效 path 清单后再试。` }
+    }
+    return { path, layer, address: formatLayerAddress(path) }
+}
+
+/** 表达式接线面（内核 updateDataExpression 只对三内容层生效，其余静默空转——工具层先行拦下） */
+const EXPRESSION_CONTENT_TYPES: ReadonlySet<string> = new Set(['TextLayer', 'ImageLayer', 'QrCodeLayer'])
+
+/**
+ * 接线/清除数据字段表达式（写）：expression = '{{字段}}' 原文打标（值字段恒镜像
+ * 原文），null 解标（值字段保持现值退字面 = 还原静态文本）——内核
+ * updateDataExpression 语义，单事务 = 一步撤销。仅三内容层生效；表格子树返回
+ * 可自纠错误（内核对表静默空转，工具层不得让智能体误以为成功）。须携带
+ * docVersion。
+ */
+function setLayerExpressionDescriptor(session: EditorSession, getDocVersion: () => number): ToolDescriptor {
+    return {
+        name: 'set_layer_expression',
+        description:
+            "给图层接线/清除 {{字段}} 数据表达式（写）：expression 传 '{{student.name}}' 这类插值原文即接线（值字段镜像原文，批量渲染时求值替换）；传 null 即清除并还原静态文本（值保持现值）。仅文本/图片/二维码内容层支持，表格容器不支持。单事务落库 = 一步撤销；须携带 docVersion，过期将被拒绝。",
+        inputSchema: {
+            type: 'object',
+            properties: {
+                docVersion: { type: 'number', description: '新鲜度凭据：最近一次读取概览时的 docVersion' },
+                path: { type: 'string', description: '图层机器地址，如 layers/0' },
+                expression: {
+                    description: "表达式原文（如 '{{student.name}}'）接线；null 清除。字段名见 get_datasource_fields 的 path",
+                },
+            },
+            required: ['docVersion', 'path', 'expression'],
+        },
+        execute: async (args) => {
+            const target = resolveWriteTarget(args, session, getDocVersion)
+            if ('rejection' in target) return textResult(target.rejection)
+            const { path, layer, address } = target
+            if (!EXPRESSION_CONTENT_TYPES.has(layer.type)) {
+                return textResult(
+                    `图层 ${address}（${layer.type}）不支持表达式接线：仅文本层（TextLayer）、图片层（ImageLayer）、二维码层（QrCodeLayer）可接 {{字段}}。可用 find_layers 找内容层后再试。`,
+                )
+            }
+            if (args.expression !== null && typeof args.expression !== 'string') {
+                return textResult(
+                    `参数 expression 应为表达式字符串（如 '{{student.name}}'）或 null（清除），收到 ${describeArgValue(args.expression)}。请修正后重试。`,
+                )
+            }
+            const expression = args.expression as string | null
+            session.updateDataExpression(path, expression)
+            return writeResult({ path: address, expression, docVersion: getDocVersion() })
+        },
+    }
+}
+
+/**
+ * 本票工具面（只读 4 个 + 写面，写工具在票 0003 起扩表）。getDocVersion 注入
+ * docVersion 凭据源（宿主桥镜像，见 bridge.createDocVersionTracker）——execute
+ * 仍只依赖 EditorSession 及其派生状态。
  */
 export function buildToolDescriptors(
     session: EditorSession,
@@ -284,5 +614,8 @@ export function buildToolDescriptors(
         getLayerDetailDescriptor(session, getDocVersion),
         findLayersDescriptor(session, getDocVersion),
         getDatasourceFieldsDescriptor(session, getDocVersion),
+        addLayerDescriptor(session, getDocVersion),
+        updateLayerSpecDescriptor(session, getDocVersion),
+        setLayerExpressionDescriptor(session, getDocVersion),
     ]
 }

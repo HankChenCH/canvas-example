@@ -57,3 +57,17 @@ export function parseLayerAddress(raw: string): LayerPath | null {
 export function isDocVersionStale(heldVersion: number, currentVersion: number): boolean {
     return heldVersion !== currentVersion
 }
+
+/**
+ * 写前新鲜度校验入口（票 0003，FR-7）：写工具在触碰文档前调用——新鲜返回
+ * null 放行；过期返回可自纠拒绝文案（点名持有/当前版本 + 重读指引）。拒绝
+ * 发生在任何 session 写调用之前，文档与版本零变更（无部分写入）。
+ */
+export function staleWriteRejection(heldVersion: number, currentVersion: number): string | null {
+    if (!isDocVersionStale(heldVersion, currentVersion)) return null
+    return (
+        `写操作被拒绝：调用携带的 docVersion=${heldVersion} 已过期（当前 docVersion=${currentVersion}），` +
+        '文档在读取后被其他操作修改过。本次调用未产生任何变更；' +
+        '请先调 get_template_overview 重读最新大纲与版本，再以新版本重试。'
+    )
+}

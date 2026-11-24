@@ -14,6 +14,8 @@ import { describe, expect, it } from 'vitest'
 
 import {
     EditorSession,
+    createTemplateTable,
+    layerBoxByPath,
     type Canvas,
     type FrameScheduler,
     type TextLayer,
@@ -351,6 +353,366 @@ describe('FR-2 全量场景：四只读工具（底图 + 2 文本层 + 绑定数
         const found = parseResultText(await mock.registered.get('find_layers')!.execute({}, callContext()))
         expect(found.hasDocument).toBe(false)
         expect(found.paths).toEqual([])
+        await handle.stop()
+    })
+})
+
+// ---- 写面（票 0003：FR-3/FR-4/FR-6/FR-7）----
+
+/** 写面会话：底图 + 1 文本层（日期）——新层预期落 layers/2（手算自夹具字面量） */
+async function mountWriteSession() {
+    const session = makeSession([imageLayerFixture(), textLayerFixture({ name: '日期' })])
+    const mock = new MockAdapter()
+    const handle = await startAgentTools(session, { adapters: [mock] })
+    return { session, mock, handle }
+}
+
+/** 当前文档版本（经概览工具读出——版本凭据的权威来源是工具面自身） */
+async function currentDocVersion(mock: MockAdapter): Promise<number> {
+    const overview = parseResultText(await mock.registered.get('get_template_overview')!.execute({}, callContext()))
+    return overview.docVersion as number
+}
+
+describe('FR-3 写面：add_layer 新增文本层（锚点+偏移定位）', () => {
+    // spec 场景「锚点 top-center」= 内核九锚点 ANCHORS 的顶边中点 'top'（内核词汇权威）
+    it('锚点 top-center + 偏移落位：返回新 path、图层盒落手算位置、概览大纲立即含新层', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const versionBefore = await currentDocVersion(mock)
+
+        const add = mock.registered.get('add_layer')
+        expect(add, 'add_layer 应已注册').toBeDefined()
+        const result = parseResultText(
+            await add!.execute(
+                {
+                    docVersion: versionBefore,
+                    type: 'TextLayer',
+                    name: '姓名',
+                    anchor: 'top',
+                    x: 0,
+                    y: 24,
+                    width: 200,
+                    height: 60,
+                },
+                callContext(),
+            ),
+        )
+        // 期望值独立来源：夹具 2 层 → 新层数组尾下标 2；盒左上 = 锚点偏移 (800−200)/2 = 300 + x 偏移 0，0 + y 偏移 24
+        expect(result).toMatchObject({
+            ok: true,
+            path: 'layers/2',
+            name: '姓名',
+            type: 'TextLayer',
+            position: { anchor: 'top', x: 0, y: 24 },
+        })
+        expect(result.docVersion).toBe(versionBefore + 1)
+
+        const layer = session.store.doc!.layers[2]!
+        expect(layer.position).toEqual({ anchor: 'top', x: 0, y: 24 })
+        expect(layer).toMatchObject({ name: '姓名', type: 'TextLayer' })
+
+        // 落位（内核盒几何）：文档 800 宽、层 200×60 → top 锚点水平居中 x=300，盒顶 = y 偏移 24
+        const box = layerBoxByPath(session.store.doc!, ['layers', 2])
+        expect(box).toMatchObject({ x: 300, y: 24, width: 200, height: 60 })
+
+        // 面板同步（UI 同源）：概览大纲立即含新层（无需任何手动刷新）
+        const overview = parseResultText(await mock.registered.get('get_template_overview')!.execute({}, callContext()))
+        const outline = overview.layerOutline as Record<string, unknown>[]
+        expect(outline[0]).toMatchObject({ address: 'layers/2', name: '姓名', type: 'TextLayer' })
+        await handle.stop()
+    })
+
+    it('缺省尺寸与零偏移可用：只给 type/name/anchor 时落内核缺省形态', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const versionBefore = await currentDocVersion(mock)
+
+        const result = parseResultText(
+            await mock.registered
+                .get('add_layer')!
+                .execute({ docVersion: versionBefore, type: 'TextLayer', name: '', anchor: 'top-left' }, callContext()),
+        )
+        expect(result).toMatchObject({ ok: true, path: 'layers/2' })
+        const layer = session.store.doc!.layers[2]!
+        // 内核缺省形态（createDefaultLayer TextLayer）：200×60、缺省文本「文本」
+        expect(layer.shape).toMatchObject({ width: 200, height: 60 })
+        expect((layer as { text: string }).text).toBe('文本')
+        expect(layer.position).toEqual({ anchor: 'top-left', x: 0, y: 0 })
+        await handle.stop()
+    })
+
+    it('FR-6：单次 add_layer 调用 undo 栈恰好新增一步，undo 一次整层回退', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const versionBefore = await currentDocVersion(mock)
+        const stepsBefore = session.store.history.length
+
+        await mock.registered
+            .get('add_layer')!
+            .execute(
+                { docVersion: versionBefore, type: 'TextLayer', name: '姓名', anchor: 'top', x: 0, y: 0 },
+                callContext(),
+            )
+        expect(session.store.history.length - stepsBefore, '单次写调用恰一步历史').toBe(1)
+
+        // 再一次独立调用各成一步（离散动作不并步）
+        await mock.registered
+            .get('add_layer')!
+            .execute(
+                { docVersion: versionBefore + 1, type: 'TextLayer', name: '电话', anchor: 'top', x: 0, y: 120 },
+                callContext(),
+            )
+        expect(session.store.history.length - stepsBefore).toBe(2)
+
+        session.undo()
+        expect(session.store.doc!.layers, 'undo 一次只回退最后一次建层').toHaveLength(3)
+        expect(session.store.doc!.layers.map((l) => l.name)).toEqual(['底图', '日期', '姓名'])
+        session.undo()
+        expect(session.store.doc!.layers.map((l) => l.name)).toEqual(['底图', '日期'])
+        await handle.stop()
+    })
+})
+
+describe('FR-7 写前 docVersion 过期拒绝（stale state rejection）', () => {
+    it('持过期版本提交 add_layer：拒绝、返回当前版本与重读指引、无部分写入', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+
+        // 用户手动改动：版本前进（独立于工具面的内核直写，模拟面板编辑）
+        session.updateSpec(['layers', 1], ['name'], '日期改')
+        const current = await currentDocVersion(mock)
+        expect(current).toBe(fresh + 1)
+
+        const stepsBefore = session.store.history.length
+        const layersBefore = session.store.doc!.layers.length
+        const resultText = (
+            await mock.registered
+                .get('add_layer')!
+                .execute(
+                    { docVersion: fresh, type: 'TextLayer', name: '姓名', anchor: 'top', x: 0, y: 0 },
+                    callContext(),
+                )
+        ).content[0]!.text
+        expect(resultText).toMatch(/拒绝/)
+        expect(resultText).toContain(`docVersion=${current}`)
+        expect(resultText).toMatch(/get_template_overview/)
+
+        // 无部分写入：图层清单、历史、版本全部保持调用前状态
+        expect(session.store.doc!.layers).toHaveLength(layersBefore)
+        expect(session.store.doc!.layers.map((l) => l.name)).toEqual(['底图', '日期改'])
+        expect(session.store.history.length).toBe(stepsBefore)
+        expect(await currentDocVersion(mock)).toBe(current)
+        await handle.stop()
+    })
+})
+
+describe('FR-3 写面：update_layer_spec 逐字段改属性', () => {
+    it('改 fontSize 生效：图层属性读取立即反映新值、版本前进', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+
+        const result = parseResultText(
+            await mock.registered
+                .get('update_layer_spec')!
+                .execute({ docVersion: fresh, path: 'layers/1', key: 'fontSize', value: 32 }, callContext()),
+        )
+        expect(result).toMatchObject({ ok: true, path: 'layers/1', key: 'fontSize', value: 32 })
+        expect(result.docVersion).toBe(fresh + 1)
+        expect((session.store.doc!.layers[1] as { fontSize: number }).fontSize).toBe(32)
+
+        // 画布同步（UI 同源）：图层详情立即读到新字号
+        const detail = parseResultText(
+            await mock.registered.get('get_layer_detail')!.execute({ path: 'layers/1' }, callContext()),
+        )
+        expect((detail.layer as { fontSize: number }).fontSize).toBe(32)
+        await handle.stop()
+    })
+
+    it('FR-6：单次 update_layer_spec 恰一步历史，undo 一次还原', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const stepsBefore = session.store.history.length
+
+        await mock.registered
+            .get('update_layer_spec')!
+            .execute({ docVersion: fresh, path: 'layers/1', key: 'fontSize', value: 32 }, callContext())
+        expect(session.store.history.length - stepsBefore, '单次写调用恰一步历史').toBe(1)
+
+        session.undo()
+        expect((session.store.doc!.layers[1] as { fontSize: number }).fontSize).toBe(16)
+        await handle.stop()
+    })
+
+    it('非法 key 返回可自纠错误（列出该层合法键面），文档与版本不变', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        // 内核 updateSpec 对悬空键照写不误（尾段原位赋值）——工具层必须先行拦下
+        const text = (
+            await mock.registered
+                .get('update_layer_spec')!
+                .execute({ docVersion: fresh, path: 'layers/1', key: 'shape.notAKey', value: 1 }, callContext())
+        ).content[0]!.text
+        expect(text).toMatch(/不支持.*字段|合法键/)
+        expect(text).toContain('fontSize')
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('越界值返回可自纠错误（点名值域），文档与版本不变', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        for (const bad of [0, -5, 1.5]) {
+            const text = (
+                await mock.registered
+                    .get('update_layer_spec')!
+                    .execute({ docVersion: fresh, path: 'layers/1', key: 'fontSize', value: bad }, callContext())
+            ).content[0]!.text
+            expect(text, `fontSize=${bad} 应被值域拒绝`).toMatch(/字号|fontSize/)
+            expect(JSON.stringify(session.store.doc), `fontSize=${bad} 文档零变更`).toBe(docBefore)
+        }
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('越界 path（无对应图层）返回可自纠错误，文档与版本不变', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        const text = (
+            await mock.registered
+                .get('update_layer_spec')!
+                .execute({ docVersion: fresh, path: 'layers/9', key: 'fontSize', value: 32 }, callContext())
+        ).content[0]!.text
+        expect(text).toMatch(/无对应图层|find_layers/)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+})
+
+describe('FR-4 写面：set_layer_expression 接线/清除表达式', () => {
+    it('接线 {{student.name}}：表达式生效且值字段镜像原文，属性读取立即反映', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+
+        const result = parseResultText(
+            await mock.registered
+                .get('set_layer_expression')!
+                .execute({ docVersion: fresh, path: 'layers/1', expression: '{{student.name}}' }, callContext()),
+        )
+        expect(result).toMatchObject({ ok: true, path: 'layers/1', expression: '{{student.name}}' })
+        expect(result.docVersion).toBe(fresh + 1)
+
+        // 内核标记语义：值字段恒镜像表达式原文（Text.text）
+        const layer = session.store.doc!.layers[1] as { expression: string | null; text: string }
+        expect(layer.expression).toBe('{{student.name}}')
+        expect(layer.text).toBe('{{student.name}}')
+
+        const detail = parseResultText(
+            await mock.registered.get('get_layer_detail')!.execute({ path: 'layers/1' }, callContext()),
+        )
+        expect((detail.layer as { expression: string }).expression).toBe('{{student.name}}')
+        await handle.stop()
+    })
+
+    it('置 null 清除：还原静态文本（值字段保持现值退字面）', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const wireVersion = await currentDocVersion(mock)
+        await mock.registered
+            .get('set_layer_expression')!
+            .execute({ docVersion: wireVersion, path: 'layers/1', expression: '{{student.name}}' }, callContext())
+        const wired = await currentDocVersion(mock)
+
+        const result = parseResultText(
+            await mock.registered
+                .get('set_layer_expression')!
+                .execute({ docVersion: wired, path: 'layers/1', expression: null }, callContext()),
+        )
+        expect(result).toMatchObject({ ok: true, path: 'layers/1', expression: null })
+        const layer = session.store.doc!.layers[1] as { expression: string | null; text: string }
+        expect(layer.expression).toBeNull()
+        expect(layer.text, '清除后静态文本 = 接线期间的镜像值').toBe('{{student.name}}')
+        await handle.stop()
+    })
+
+    it('FR-6：单次 set_layer_expression 恰一步历史，undo 一次解除接线', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const stepsBefore = session.store.history.length
+
+        await mock.registered
+            .get('set_layer_expression')!
+            .execute({ docVersion: fresh, path: 'layers/1', expression: '{{student.name}}' }, callContext())
+        expect(session.store.history.length - stepsBefore, '单次写调用恰一步历史').toBe(1)
+
+        session.undo()
+        const layer = session.store.doc!.layers[1] as { expression: string | null }
+        expect(layer.expression).toBeNull()
+        await handle.stop()
+    })
+
+    it('非内容层（表格）返回可自纠错误，文档与版本不变（内核对表静默空转，工具层先行拦下）', async () => {
+        const session = makeSession([createTemplateTable({ rowsPath: 'rows' })])
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock] })
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        const text = (
+            await mock.registered
+                .get('set_layer_expression')!
+                .execute({ docVersion: fresh, path: 'layers/0', expression: '{{student.name}}' }, callContext())
+        ).content[0]!.text
+        expect(text).toMatch(/不支持.*表达式|内容层/)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('expression 既非字符串也非 null 返回可自纠错误，文档不变', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        const text = (
+            await mock.registered
+                .get('set_layer_expression')!
+                .execute({ docVersion: fresh, path: 'layers/1', expression: 42 }, callContext())
+        ).content[0]!.text
+        expect(text).toMatch(/expression/)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+})
+
+describe('0002 评审②收口：空对象分支节点不当叶子入列', () => {
+    it('type:object 无 properties 的分支节点跳过（与数组节点同口径），兄弟标量照常入列', async () => {
+        const session = makeSession([textLayerFixture({ name: '姓名' })])
+        session.setDataSourceSchema({
+            type: 'object',
+            properties: {
+                name: { type: 'string', description: '姓名' },
+                metadata: { type: 'object', description: '无字段的空分支' },
+                nested: { type: 'object', properties: { city: { type: 'string', description: '城市' } } },
+            },
+        })
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock] })
+
+        const fields = parseResultText(await mock.registered.get('get_datasource_fields')!.execute({}, callContext()))
+        const paths = (fields.fields as { path: string }[]).map((f) => f.path)
+        expect(paths, '空对象分支不入列（引用它渲染空白，如同数组）').not.toContain('metadata')
+        expect(paths).toContain('name')
+        expect(paths).toContain('nested.city')
         await handle.stop()
     })
 })

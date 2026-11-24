@@ -122,7 +122,8 @@ export class AgentToolBridge {
      * 挂载：无 supported 适配器 → 零注册、返回空句柄（不支持环境降级，编辑器
      * 其余功能零影响）；有 → 建 docVersion 镜像 + 产出守卫后的工具面 + 整批
      * 注册——任一失败：摘镜像、适配器整批回滚（枚举结果为空）、错误上抛带
-     * 上下文（宿主挂载点显式记因，编辑器不受影响）。
+     * 上下文（宿主挂载点显式记因，编辑器不受影响）。回滚 stop 的失败收敛为
+     * 注脚（0001 评审①：清理失败不顶替主因）。
      */
     async mount(session: EditorSession): Promise<AgentToolsHandle> {
         const adapter = this.#adapters.find((candidate) => candidate.isSupported())
@@ -135,14 +136,23 @@ export class AgentToolBridge {
             await adapter.start(tools)
         } catch (error) {
             tracker.dispose()
-            await adapter.stop()
             const reason = error instanceof Error ? error.message : String(error)
-            throw new Error(`智能体工具面整批注册失败，已整批回滚：${reason}`)
+            let stopNote = ''
+            try {
+                await adapter.stop()
+            } catch (stopError) {
+                const stopReason = stopError instanceof Error ? stopError.message : String(stopError)
+                stopNote = `（回滚 stop 亦失败：${stopReason}）`
+            }
+            throw new Error(`智能体工具面整批注册失败，已整批回滚${stopNote}：${reason}`)
         }
         return {
             stop: async () => {
-                await adapter.stop()
-                tracker.dispose()
+                try {
+                    await adapter.stop()
+                } finally {
+                    tracker.dispose()
+                }
             },
         }
     }

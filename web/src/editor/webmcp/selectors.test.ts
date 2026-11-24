@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { LayerPath } from '@hankchen/canvas-editor'
 
-import { formatLayerAddress, isDocVersionStale, parseLayerAddress } from './selectors'
+import { formatLayerAddress, isDocVersionStale, parseLayerAddress, staleWriteRejection } from './selectors'
 
 interface ParseCase {
     name: string
@@ -88,4 +88,25 @@ describe('isDocVersionStale：持有 ≠ 当前即过期', () => {
             expect(isDocVersionStale(c.held, c.current)).toBe(c.want)
         })
     }
+})
+
+// ---- 写前版本校验入口（票 0003，FR-7 stale state rejection）----
+
+describe('staleWriteRejection：写前新鲜度校验入口', () => {
+    it('持有当前版本返回 null（放行）', () => {
+        expect(staleWriteRejection(6, 6)).toBeNull()
+    })
+
+    it('持有旧版本返回拒绝文案：点名当前版本并给重读指引', () => {
+        const rejection = staleWriteRejection(5, 6)
+        expect(rejection).not.toBeNull()
+        expect(rejection).toContain('5')
+        expect(rejection).toContain('6')
+        expect(rejection).toMatch(/拒绝/)
+        expect(rejection).toMatch(/get_template_overview/)
+    })
+
+    it('异常高版本同判过期（单调序数只等值放行，与 isDocVersionStale 同门）', () => {
+        expect(staleWriteRejection(7, 6)).toMatch(/6/)
+    })
 })
