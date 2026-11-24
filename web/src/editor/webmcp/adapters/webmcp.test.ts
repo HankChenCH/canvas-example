@@ -1,12 +1,14 @@
 /**
  * WebMCP 适配器特性检测与生命周期（spec 0001 seam 4，调研 §1.2 API 面）：
  * mock document.modelContext 形状做分支单测——
- * - 无 document（Node/SSR）、无 modelContext、半实现（缺 unregisterTool）→
- *   不支持（零注册降级）；
+ * - 无 document（Node/SSR）、无 modelContext → 不支持（零注册降级）；
+ * - 半实现（有 registerTool、无 unregisterTool；2026-11-24 真 Chrome flag 环境
+ *   探针实录形状）→ 支持：start 正常注册，stop 降级为仅 abort 撤注册
+ *   （注册时已传 lifecycle.signal，浏览器按信号撤工具）；
  * - 完整形状 → 支持：start 逐工具 registerTool 恒等映射（name/description/
  *   inputSchema/annotations + options.signal 注册信号），execute 的取消信号
  *   优先取浏览器 extra.signal、缺省落注册信号；
- * - stop 逐名 unregisterTool + abort（在途调用可被取消），幂等。
+ * - stop 齐备表面逐名 unregisterTool + abort（在途调用可被取消），幂等。
  * 真浏览器行为归集成级人工项（spec 测试决策）。
  */
 import { afterEach, describe, expect, it } from 'vitest'
@@ -37,6 +39,25 @@ function installDocument(modelContext: unknown): void {
     globalScope.document = modelContext === undefined ? {} : { modelContext }
 }
 
+/**
+ * 半实现表面 mock（2026-11-24 真 Chrome flag 环境探针实录形状）：
+ * 只有 registerTool/getTools，无 unregisterTool。
+ */
+class HalfSurfaceModelContext {
+    readonly registeredNames: string[] = []
+    readonly registeredSignals: (AbortSignal | undefined)[] = []
+
+    registerTool(tool: Record<string, unknown>, options?: { signal?: AbortSignal }): unknown {
+        this.registeredNames.push(tool.name as string)
+        this.registeredSignals.push(options?.signal)
+        return { name: tool.name }
+    }
+
+    getTools(): unknown[] {
+        return []
+    }
+}
+
 afterEach(() => {
     globalScope.document = originalDocument
 })
@@ -60,9 +81,9 @@ describe('isSupported：document.modelContext 形状分支', () => {
         expect(createWebMcpAdapter().isSupported()).toBe(false)
     })
 
-    it('modelContext 半实现（缺 unregisterTool）不支持', () => {
-        installDocument({ registerTool: () => {} })
-        expect(createWebMcpAdapter().isSupported()).toBe(false)
+    it('modelContext 半实现（有 registerTool、无 unregisterTool）支持', () => {
+        installDocument(new HalfSurfaceModelContext())
+        expect(createWebMcpAdapter().isSupported()).toBe(true)
     })
 
     it('modelContext 非对象不支持', () => {
@@ -136,6 +157,20 @@ describe('start/stop：注册映射与生命周期', () => {
 
         await adapter.stop()
         expect(mc.unregisteredNames).toEqual(['get_template_overview'])
+    })
+
+    it('半实现表面（无 unregisterTool）：start 注册成功，stop 仅 abort 撤注册且不抛错', async () => {
+        const mc = new HalfSurfaceModelContext()
+        installDocument(mc)
+        const adapter = createWebMcpAdapter()
+
+        await adapter.start([sampleTool, { ...sampleTool, name: 'second_tool' }])
+        expect(mc.registeredNames).toEqual(['get_template_overview', 'second_tool'])
+
+        await adapter.stop()
+        expect(mc.registeredSignals[0]).toBeInstanceOf(AbortSignal)
+        expect(mc.registeredSignals[0]!.aborted).toBe(true)
+        expect(mc.registeredSignals[1]!.aborted).toBe(true)
     })
 
     it('isSupported 为假时 start 抛错（不静默）', async () => {
