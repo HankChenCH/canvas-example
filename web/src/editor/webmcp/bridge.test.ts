@@ -186,7 +186,8 @@ describe('桥闭环（MockAdapter，FR-1 工单级场景）', () => {
         const session = makeSession()
         const mock = new MockAdapter()
         const handle = await startAgentTools(session, { adapters: [mock] })
-        expect(mock.registered.size).toBe(1)
+        // 工具面 = 只读 4 个（票 0002 扩表：概览/图层详情/图层查找/数据源字段）
+        expect(mock.registered.size).toBe(4)
 
         await handle.stop()
         expect(mock.registered.size).toBe(0)
