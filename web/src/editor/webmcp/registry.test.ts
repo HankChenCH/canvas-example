@@ -501,3 +501,96 @@ describe('FR-7 写前 docVersion 过期拒绝（stale state rejection）', () =>
         await handle.stop()
     })
 })
+
+describe('FR-3 写面：update_layer_spec 逐字段改属性', () => {
+    it('改 fontSize 生效：图层属性读取立即反映新值、版本前进', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+
+        const result = parseResultText(
+            await mock.registered
+                .get('update_layer_spec')!
+                .execute({ docVersion: fresh, path: 'layers/1', key: 'fontSize', value: 32 }, callContext()),
+        )
+        expect(result).toMatchObject({ ok: true, path: 'layers/1', key: 'fontSize', value: 32 })
+        expect(result.docVersion).toBe(fresh + 1)
+        expect((session.store.doc!.layers[1] as { fontSize: number }).fontSize).toBe(32)
+
+        // 画布同步（UI 同源）：图层详情立即读到新字号
+        const detail = parseResultText(
+            await mock.registered.get('get_layer_detail')!.execute({ path: 'layers/1' }, callContext()),
+        )
+        expect((detail.layer as { fontSize: number }).fontSize).toBe(32)
+        await handle.stop()
+    })
+
+    it('FR-6：单次 update_layer_spec 恰一步历史，undo 一次还原', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const stepsBefore = session.store.history.length
+
+        await mock.registered
+            .get('update_layer_spec')!
+            .execute({ docVersion: fresh, path: 'layers/1', key: 'fontSize', value: 32 }, callContext())
+        expect(session.store.history.length - stepsBefore, '单次写调用恰一步历史').toBe(1)
+
+        session.undo()
+        expect((session.store.doc!.layers[1] as { fontSize: number }).fontSize).toBe(16)
+        await handle.stop()
+    })
+
+    it('非法 key 返回可自纠错误（列出该层合法键面），文档与版本不变', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        // 内核 updateSpec 对悬空键照写不误（尾段原位赋值）——工具层必须先行拦下
+        const text = (
+            await mock.registered
+                .get('update_layer_spec')!
+                .execute({ docVersion: fresh, path: 'layers/1', key: 'shape.notAKey', value: 1 }, callContext())
+        ).content[0]!.text
+        expect(text).toMatch(/不支持.*字段|合法键/)
+        expect(text).toContain('fontSize')
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('越界值返回可自纠错误（点名值域），文档与版本不变', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        for (const bad of [0, -5, 1.5]) {
+            const text = (
+                await mock.registered
+                    .get('update_layer_spec')!
+                    .execute({ docVersion: fresh, path: 'layers/1', key: 'fontSize', value: bad }, callContext())
+            ).content[0]!.text
+            expect(text, `fontSize=${bad} 应被值域拒绝`).toMatch(/字号|fontSize/)
+            expect(JSON.stringify(session.store.doc), `fontSize=${bad} 文档零变更`).toBe(docBefore)
+        }
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('越界 path（无对应图层）返回可自纠错误，文档与版本不变', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        const text = (
+            await mock.registered
+                .get('update_layer_spec')!
+                .execute({ docVersion: fresh, path: 'layers/9', key: 'fontSize', value: 32 }, callContext())
+        ).content[0]!.text
+        expect(text).toMatch(/无对应图层|find_layers/)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+})
