@@ -921,8 +921,14 @@ function saveTemplateDescriptor(
 /**
  * 本票工具面（只读 4 个 + 写面，写工具在票 0003 起扩表；生命周期 save_template
  * 在票 0005 扩表）。getDocVersion 注入 docVersion 凭据源（宿主桥镜像，见
- * bridge.createDocVersionTracker）——execute 仍只依赖 EditorSession 及其派生状态；
- * deps 按注入裁剪清单（saveTemplate 缺省 = 宿主未接线，save_template 不注册）。
+ * bridge.createDocVersionTracker）——execute 仍只依赖 EditorSession 及其派生状态。
+ *
+ * 条件化注册（FR-8，票 0005）：save_template 仅当挂载时已有打开文档（session.
+ * store.doc 非 null）且宿主已接线保存编排（deps.saveTemplate 存在）才入列——
+ * 清单内容随挂载时文档态/接线态裁剪（无模板时不给智能体虚设的保存入口）；注册
+ * 动作仍整批（过滤发生在 adapter.start 之前，FR-1「一次性完整注册，失败整批
+ * 回滚」语义不变）。宿主侧配套：挂载时点延至首份文档打开（EditorPage
+ * openPageDocument 收口），保证生产挂载时文档态已定。
  */
 export function buildToolDescriptors(
     session: EditorSession,
@@ -941,7 +947,8 @@ export function buildToolDescriptors(
         historyToolDescriptor('undo', session, getDocVersion),
         historyToolDescriptor('redo', session, getDocVersion),
     ]
-    return deps.saveTemplate === undefined
-        ? tools
-        : [...tools, saveTemplateDescriptor(session, getDocVersion, deps.saveTemplate)]
+    const conditional = session.store.doc !== null && deps.saveTemplate !== undefined
+    return conditional
+        ? [...tools, saveTemplateDescriptor(session, getDocVersion, deps.saveTemplate)]
+        : tools
 }

@@ -1252,6 +1252,31 @@ describe('FR-8 生命周期：save_template 走宿主保存编排（consequentia
     })
 })
 
+describe('FR-8 条件化注册：save_template 随挂载时文档态/接线态裁剪清单', () => {
+    it('无打开模板（文档态半边）：save_template 不在注册清单，工具面回 10 个', async () => {
+        const session = new EditorSession({ scheduleFrame: nullScheduler })
+        const save = saveOrchestrationDouble({ ok: true, templateId: 1, updatedAt: '2026-11-24T00:00:00.000Z' })
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock], saveTemplate: save.save })
+
+        expect(mock.registered.has('save_template'), '无打开模板不注册 save_template').toBe(false)
+        expect(mock.registered.size, '条件化裁剪后工具面 = 只读 4 + 写 6').toBe(10)
+        // 只读面照常注册可用（无文档降级语义不变，票 0002）
+        expect(mock.registered.get('get_template_overview')).toBeDefined()
+        await handle.stop()
+    })
+
+    it('宿主未接线保存编排（依赖半边）：同样不注册（降级不虚设工具）', async () => {
+        const session = makeSession([imageLayerFixture()])
+        const mock = new MockAdapter()
+        const handle = await startAgentTools(session, { adapters: [mock] })
+
+        expect(mock.registered.has('save_template'), '无注入编排不注册 save_template').toBe(false)
+        expect(mock.registered.size).toBe(10)
+        await handle.stop()
+    })
+})
+
 describe('0003 评审⑤收口：FR-7 stale 用例补指纹断言与写工具覆盖', () => {
     it('持过期版本提交 update_layer_spec：拒绝、文档指纹冻结、无部分写入', async () => {
         const { session, mock, handle } = await mountWriteSession()
