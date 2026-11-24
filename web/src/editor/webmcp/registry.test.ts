@@ -59,7 +59,13 @@ function imageLayerFixture(overrides: { name?: string } = {}): ImageLayer {
 
 /** 文本层夹具：最小合法 TextLayer；expression 标记时 text 恒镜像表达式原文 */
 function textLayerFixture(
-    overrides: { name?: string; text?: string; expression?: string | null } = {},
+    overrides: {
+        name?: string
+        text?: string
+        expression?: string | null
+        font?: string
+        fontSize?: number
+    } = {},
 ): TextLayer {
     const expression = overrides.expression ?? null
     return {
@@ -72,8 +78,8 @@ function textLayerFixture(
         position: { anchor: 'top-left', x: 0, y: 0 },
         text: overrides.text ?? expression ?? '原文',
         expression,
-        font: '',
-        fontSize: 16,
+        font: overrides.font ?? '',
+        fontSize: overrides.fontSize ?? 16,
         fontColor: '#111827',
         angle: 0,
         autowrap: false,
@@ -482,6 +488,7 @@ describe('FR-7 写前 docVersion 过期拒绝（stale state rejection）', () =>
 
         const stepsBefore = session.store.history.length
         const layersBefore = session.store.doc!.layers.length
+        const docBefore = JSON.stringify(session.store.doc)
         const resultText = (
             await mock.registered
                 .get('add_layer')!
@@ -494,7 +501,8 @@ describe('FR-7 写前 docVersion 过期拒绝（stale state rejection）', () =>
         expect(resultText).toContain(`docVersion=${current}`)
         expect(resultText).toMatch(/get_template_overview/)
 
-        // 无部分写入：图层清单、历史、版本全部保持调用前状态
+        // 无部分写入：文档指纹与其余结构断言（层数/名单/历史/版本）全保持调用前状态
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
         expect(session.store.doc!.layers).toHaveLength(layersBefore)
         expect(session.store.doc!.layers.map((l) => l.name)).toEqual(['底图', '日期改'])
         expect(session.store.history.length).toBe(stepsBefore)
@@ -713,6 +721,444 @@ describe('0002 评审②收口：空对象分支节点不当叶子入列', () =>
         expect(paths, '空对象分支不入列（引用它渲染空白，如同数组）').not.toContain('metadata')
         expect(paths).toContain('name')
         expect(paths).toContain('nested.city')
+        await handle.stop()
+    })
+})
+
+// ---- 批量与撤销（票 0004：FR-5）----
+
+/** FR-5 会话：底图 + 3 字体字号各异的文本层（标题/姓名/电话）——批量目标面。
+ *  文档层序 [底图, 标题, 姓名, 电话] → 视觉序（find_layers 同序）layers/3,2,1。 */
+async function mountBatchSession() {
+    const session = makeSession([
+        imageLayerFixture(),
+        textLayerFixture({ name: '标题', font: '宋体', fontSize: 16 }),
+        textLayerFixture({ name: '姓名', font: '黑体', fontSize: 20 }),
+        textLayerFixture({ name: '电话', font: '楷体', fontSize: 24 }),
+    ])
+    const mock = new MockAdapter()
+    const handle = await startAgentTools(session, { adapters: [mock] })
+    return { session, mock, handle }
+}
+
+/** 文本层字面读口（期望独立来源：直接对夹具字面量断言） */
+function textOf(session: EditorSession, index: number): TextLayer {
+    return session.store.doc!.layers[index] as TextLayer
+}
+
+describe('FR-5 批量：batch_update_layers 条件选层单事务生效', () => {
+    it('3 文本层字体字号各异：selector+updates+layout 一次调用全部生效、单事务恰一步、undo 工具一步全回退', async () => {
+        const { session, mock, handle } = await mountBatchSession()
+        const fresh = await currentDocVersion(mock)
+        const stepsBefore = session.store.history.length
+
+        const batch = mock.registered.get('batch_update_layers')
+        expect(batch, 'batch_update_layers 应已注册').toBeDefined()
+        const result = parseResultText(
+            await batch!.execute(
+                {
+                    docVersion: fresh,
+                    selector: { type: 'TextLayer' },
+                    updates: [
+                        { key: 'font', value: '思源黑体' },
+                        { key: 'fontSize', value: 24 },
+                    ],
+                    layout: { anchor: 'bottom' },
+                },
+                callContext(),
+            ),
+        )
+        expect(result).toMatchObject({
+            ok: true,
+            updated: 3,
+            paths: ['layers/3', 'layers/2', 'layers/1'],
+        })
+        // mergeKey 合并的是 undo 栈步（恰一步）；docVersion 是每已提交事务计数——
+        // 批量内逐写提交各 +1（本例 8 个有效写：电话层 fontSize 24→24 无 patch 不计）。
+        // FR-7 连续性由结果回显的 docVersion 保证：回显 = 权威当前版本。
+        expect(result.docVersion).toBe(await currentDocVersion(mock))
+        expect(result.docVersion).toBeGreaterThan(fresh)
+
+        // 全部命中层生效：字体字号统一 + 布局锚点统一；底图（图片层）不受波及
+        for (const index of [1, 2, 3]) {
+            expect(textOf(session, index).font).toBe('思源黑体')
+            expect(textOf(session, index).fontSize).toBe(24)
+            expect(textOf(session, index).position.anchor).toBe('bottom')
+        }
+        expect(textOf(session, 0).position.anchor).toBe('top-left')
+
+        // 单事务合并：一次调用 = undo 栈恰一步（mergeKey agent:batch 合并语义）
+        expect(session.store.history.length - stepsBefore, '批量多次写合并为恰一步').toBe(1)
+
+        // undo 一步全部回退（经 undo 工具公共面——历史导航同缝验证合并步整体可撤）
+        const undoResult = parseResultText(
+            await mock.registered.get('undo')!.execute({}, callContext()),
+        )
+        expect(undoResult).toMatchObject({ ok: true, applied: true, canUndo: false, canRedo: true })
+        expect(textOf(session, 1)).toMatchObject({ font: '宋体', fontSize: 16 })
+        expect(textOf(session, 2)).toMatchObject({ font: '黑体', fontSize: 20 })
+        expect(textOf(session, 3)).toMatchObject({ font: '楷体', fontSize: 24 })
+        expect(textOf(session, 1).position.anchor).toBe('top-left')
+        expect(session.store.history.length).toBe(stepsBefore)
+        await handle.stop()
+    })
+
+    it('selector 空匹配返回 0 层更新：undo 栈与文档指纹零变更（不产生空事务）', async () => {
+        const { session, mock, handle } = await mountBatchSession()
+        const fresh = await currentDocVersion(mock)
+        const stepsBefore = session.store.history.length
+        const docBefore = JSON.stringify(session.store.doc)
+
+        const result = parseResultText(
+            await mock.registered
+                .get('batch_update_layers')!
+                .execute(
+                    {
+                        docVersion: fresh,
+                        selector: { nameIncludes: '不存在' },
+                        updates: [{ key: 'fontSize', value: 24 }],
+                    },
+                    callContext(),
+                ),
+        )
+        expect(result).toMatchObject({ ok: true, updated: 0, paths: [] })
+        expect(result.docVersion).toBe(fresh)
+        expect(session.store.history.length).toBe(stepsBefore)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        await handle.stop()
+    })
+
+    it('layout-only（无 updates）逐键统一生效：锚点与 x/y/w/h 写到每个命中层', async () => {
+        const { session, mock, handle } = await mountBatchSession()
+        const fresh = await currentDocVersion(mock)
+        const stepsBefore = session.store.history.length
+
+        const result = parseResultText(
+            await mock.registered
+                .get('batch_update_layers')!
+                .execute(
+                    {
+                        docVersion: fresh,
+                        selector: { type: 'TextLayer' },
+                        updates: [],
+                        layout: { anchor: 'top', x: 10, y: 20, w: 150, h: 80 },
+                    },
+                    callContext(),
+                ),
+        )
+        expect(result).toMatchObject({ ok: true, updated: 3 })
+        for (const index of [1, 2, 3]) {
+            const layer = textOf(session, index)
+            expect(layer.position).toEqual({ anchor: 'top', x: 10, y: 20 })
+            expect(layer.shape).toMatchObject({ width: 150, height: 80 })
+        }
+        expect(session.store.history.length - stepsBefore).toBe(1)
+        await handle.stop()
+    })
+
+    it('layout 非法（anchor 越九锚点枚举）返回可自纠错误，文档指纹冻结', async () => {
+        const { session, mock, handle } = await mountBatchSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        const text = (
+            await mock.registered
+                .get('batch_update_layers')!
+                .execute(
+                    {
+                        docVersion: fresh,
+                        selector: { type: 'TextLayer' },
+                        updates: [{ key: 'fontSize', value: 24 }],
+                        layout: { anchor: 'middle' },
+                    },
+                    callContext(),
+                )
+        ).content[0]!.text
+        expect(text).toMatch(/layout\.anchor|九锚点/)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('命中层类型缺该键（fontSize 打到图片层）返回可自纠错误并点名层与合法键面，文档冻结', async () => {
+        const { session, mock, handle } = await mountBatchSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        // '图' 命中底图（ImageLayer）：fontSize 不在图片层样式键面 → 整批拒绝
+        const text = (
+            await mock.registered
+                .get('batch_update_layers')!
+                .execute(
+                    {
+                        docVersion: fresh,
+                        selector: { nameIncludes: '图' },
+                        updates: [{ key: 'fontSize', value: 24 }],
+                    },
+                    callContext(),
+                )
+        ).content[0]!.text
+        expect(text).toMatch(/layers\/0.*不支持|不支持字段 "fontSize"/)
+        expect(text).toContain('shape.backgroundColor')
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('几何键 shape.width 不在样式键面：批量同样拒绝（内核权威：几何不由样式键承载）', async () => {
+        const { session, mock, handle } = await mountBatchSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+
+        const text = (
+            await mock.registered
+                .get('batch_update_layers')!
+                .execute(
+                    {
+                        docVersion: fresh,
+                        selector: { type: 'TextLayer' },
+                        updates: [{ key: 'shape.width', value: 150 }],
+                    },
+                    callContext(),
+                )
+        ).content[0]!.text
+        expect(text).toMatch(/不支持字段|合法键/)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        await handle.stop()
+    })
+
+    it('越界值（fontSize=0）返回可自纠错误，文档与版本不变', async () => {
+        const { session, mock, handle } = await mountBatchSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const versionBefore = await currentDocVersion(mock)
+
+        const text = (
+            await mock.registered
+                .get('batch_update_layers')!
+                .execute(
+                    {
+                        docVersion: fresh,
+                        selector: { type: 'TextLayer' },
+                        updates: [{ key: 'fontSize', value: 0 }],
+                    },
+                    callContext(),
+                )
+        ).content[0]!.text
+        expect(text).toMatch(/字号|fontSize/)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(versionBefore)
+        await handle.stop()
+    })
+
+    it('FR-7 首闸覆盖批量：过期 docVersion 整批拒绝、文档指纹冻结、无部分写入', async () => {
+        const { session, mock, handle } = await mountBatchSession()
+        const fresh = await currentDocVersion(mock)
+        session.updateSpec(['layers', 1], ['name'], '标题改')
+        const current = await currentDocVersion(mock)
+        expect(current).toBe(fresh + 1)
+        const docBefore = JSON.stringify(session.store.doc)
+        const stepsBefore = session.store.history.length
+
+        const text = (
+            await mock.registered
+                .get('batch_update_layers')!
+                .execute(
+                    {
+                        docVersion: fresh,
+                        selector: { type: 'TextLayer' },
+                        updates: [{ key: 'fontSize', value: 24 }],
+                        layout: { anchor: 'bottom' },
+                    },
+                    callContext(),
+                )
+        ).content[0]!.text
+        expect(text).toMatch(/拒绝/)
+        expect(text).toContain(`docVersion=${current}`)
+        expect(text).toMatch(/get_template_overview/)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(session.store.history.length).toBe(stepsBefore)
+        expect(await currentDocVersion(mock)).toBe(current)
+        await handle.stop()
+    })
+})
+
+describe('FR-5 前置：undo / redo 工具（executeShortcut 分派，弱副作用）', () => {
+    it('undo 工具撤销最近一步写：applied:true、可撤销性状态翻转、属性还原、版本前进', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        await mock.registered
+            .get('update_layer_spec')!
+            .execute({ docVersion: fresh, path: 'layers/1', key: 'fontSize', value: 32 }, callContext())
+        expect((session.store.doc!.layers[1] as { fontSize: number }).fontSize).toBe(32)
+
+        const undo = mock.registered.get('undo')
+        expect(undo, 'undo 工具应已注册').toBeDefined()
+        const result = parseResultText(await undo!.execute({}, callContext()))
+        expect(result).toMatchObject({ ok: true, action: 'undo', applied: true })
+        expect(result.canUndo).toBe(false)
+        expect(result.canRedo).toBe(true)
+        expect(result.docVersion).toBe(fresh + 2)
+        expect((session.store.doc!.layers[1] as { fontSize: number }).fontSize).toBe(16)
+        await handle.stop()
+    })
+
+    it('redo 工具重做最近一次撤销：applied:true、属性复变、可撤销性状态翻转', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        await mock.registered
+            .get('update_layer_spec')!
+            .execute({ docVersion: fresh, path: 'layers/1', key: 'fontSize', value: 32 }, callContext())
+        await mock.registered.get('undo')!.execute({}, callContext())
+
+        const redo = mock.registered.get('redo')
+        expect(redo, 'redo 工具应已注册').toBeDefined()
+        const result = parseResultText(await redo!.execute({}, callContext()))
+        expect(result).toMatchObject({ ok: true, action: 'redo', applied: true })
+        expect(result.canUndo).toBe(true)
+        expect(result.canRedo).toBe(false)
+        expect(result.docVersion).toBe(fresh + 3)
+        expect((session.store.doc!.layers[1] as { fontSize: number }).fontSize).toBe(32)
+        await handle.stop()
+    })
+
+    it('空栈 undo 为无操作：applied:false、文档指纹与版本零变更（无参弱副作用契约）', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const versionBefore = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+        const undo = mock.registered.get('undo')!
+        expect(undo.annotations?.readOnlyHint, 'undo 有副作用不得声明只读').not.toBe(true)
+
+        const result = parseResultText(await undo.execute({}, callContext()))
+        expect(result).toMatchObject({ ok: false, action: 'undo', applied: false, canUndo: false, canRedo: false })
+        expect(result.docVersion).toBe(versionBefore)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        await handle.stop()
+    })
+})
+
+describe('0003 评审①②收口：描述键面对齐 + padding/border 子键严格校验', () => {
+    it('update_layer_spec 描述不再广告样式键面之外的几何键（shape.width 移出合同面）', async () => {
+        const { mock, handle } = await mountWriteSession()
+        const tool = mock.registered.get('update_layer_spec')!
+        expect(tool.description).not.toContain('shape.width')
+        expect(tool.description).toContain('fontSize')
+        await handle.stop()
+    })
+
+    it('shape.padding 畸形子键返回可自纠错误不落库；合法四边对象生效', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+
+        for (const bad of [
+            { top: '8', bottom: 0, left: 0, right: 0 },
+            { top: 8, bottom: 0, left: 0 },
+            { top: 8, bottom: 0, left: 0, right: 0, junk: 1 },
+        ]) {
+            const text = (
+                await mock.registered
+                    .get('update_layer_spec')!
+                    .execute({ docVersion: fresh, path: 'layers/1', key: 'shape.padding', value: bad }, callContext())
+            ).content[0]!.text
+            expect(text, `畸形 padding ${JSON.stringify(bad)} 应被拒`).toMatch(/shape\.padding|内边距/)
+            expect(JSON.stringify(session.store.doc), '畸形 padding 文档零变更').toBe(docBefore)
+        }
+
+        const result = parseResultText(
+            await mock.registered
+                .get('update_layer_spec')!
+                .execute(
+                    { docVersion: fresh, path: 'layers/1', key: 'shape.padding', value: { top: 8, bottom: 4, left: 2, right: 2 } },
+                    callContext(),
+                ),
+        )
+        expect(result).toMatchObject({ ok: true, key: 'shape.padding' })
+        expect((session.store.doc!.layers[1] as TextLayer).shape.padding).toEqual({ top: 8, bottom: 4, left: 2, right: 2 })
+        await handle.stop()
+    })
+
+    it('shape.border 畸形子键返回可自纠错误不落库；合法边框（含全 null 清边）生效', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+
+        for (const bad of [
+            { top: { width: '2', color: '#000' }, bottom: null, left: null, right: null },
+            { top: 8, bottom: null, left: null, right: null },
+            { top: { width: 2, color: '#000' }, bottom: null, left: null, right: null, extra: true },
+        ]) {
+            const text = (
+                await mock.registered
+                    .get('update_layer_spec')!
+                    .execute({ docVersion: fresh, path: 'layers/1', key: 'shape.border', value: bad }, callContext())
+            ).content[0]!.text
+            expect(text, `畸形 border ${JSON.stringify(bad)} 应被拒`).toMatch(/shape\.border|边框/)
+            expect(JSON.stringify(session.store.doc), '畸形 border 文档零变更').toBe(docBefore)
+        }
+
+        const result = parseResultText(
+            await mock.registered
+                .get('update_layer_spec')!
+                .execute(
+                    {
+                        docVersion: fresh,
+                        path: 'layers/1',
+                        key: 'shape.border',
+                        value: { top: { width: 2, color: '#000000' }, bottom: null, left: null, right: null },
+                    },
+                    callContext(),
+                ),
+        )
+        expect(result).toMatchObject({ ok: true, key: 'shape.border' })
+        expect((session.store.doc!.layers[1] as TextLayer).shape.border).toEqual({
+            top: { width: 2, color: '#000000' },
+            bottom: null,
+            left: null,
+            right: null,
+        })
+        await handle.stop()
+    })
+})
+
+describe('0003 评审⑤收口：FR-7 stale 用例补指纹断言与写工具覆盖', () => {
+    it('持过期版本提交 update_layer_spec：拒绝、文档指纹冻结、无部分写入', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        session.updateSpec(['layers', 1], ['name'], '日期改')
+        const current = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+
+        const text = (
+            await mock.registered
+                .get('update_layer_spec')!
+                .execute({ docVersion: fresh, path: 'layers/1', key: 'fontSize', value: 32 }, callContext())
+        ).content[0]!.text
+        expect(text).toMatch(/拒绝/)
+        expect(text).toContain(`docVersion=${current}`)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(current)
+        await handle.stop()
+    })
+
+    it('持过期版本提交 set_layer_expression：拒绝、文档指纹冻结、无部分写入', async () => {
+        const { session, mock, handle } = await mountWriteSession()
+        const fresh = await currentDocVersion(mock)
+        session.updateSpec(['layers', 1], ['name'], '日期改')
+        const current = await currentDocVersion(mock)
+        const docBefore = JSON.stringify(session.store.doc)
+
+        const text = (
+            await mock.registered
+                .get('set_layer_expression')!
+                .execute({ docVersion: fresh, path: 'layers/1', expression: '{{student.name}}' }, callContext())
+        ).content[0]!.text
+        expect(text).toMatch(/拒绝/)
+        expect(text).toContain(`docVersion=${current}`)
+        expect(JSON.stringify(session.store.doc)).toBe(docBefore)
+        expect(await currentDocVersion(mock)).toBe(current)
         await handle.stop()
     })
 })
