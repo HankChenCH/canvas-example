@@ -803,6 +803,56 @@ describe('FR-5 批量：batch_update_layers 条件选层单事务生效', () => 
         await handle.stop()
     })
 
+    it('FR-6：连续两次 batch 调用各成一步（mergeKey 调用末闭合），undo 工具一次只回退最后一次', async () => {
+        const { session, mock, handle } = await mountBatchSession()
+        const fresh = await currentDocVersion(mock)
+        const stepsBefore = session.store.history.length
+
+        // 第一次：改「标题」字体（1 个有效写 = 1 事务 = 1 步）
+        const first = parseResultText(
+            await mock.registered
+                .get('batch_update_layers')!
+                .execute(
+                    {
+                        docVersion: fresh,
+                        selector: { nameIncludes: '标题' },
+                        updates: [{ key: 'font', value: '思源黑体' }],
+                    },
+                    callContext(),
+                ),
+        )
+        expect(first).toMatchObject({ ok: true, updated: 1, paths: ['layers/1'] })
+
+        // 第二次（紧随、无其他事务）：改「姓名」字号（1 个有效写 = 再 1 步）
+        const second = parseResultText(
+            await mock.registered
+                .get('batch_update_layers')!
+                .execute(
+                    {
+                        docVersion: first.docVersion as number,
+                        selector: { nameIncludes: '姓名' },
+                        updates: [{ key: 'fontSize', value: 22 }],
+                    },
+                    callContext(),
+                ),
+        )
+        expect(second).toMatchObject({ ok: true, updated: 1, paths: ['layers/2'] })
+
+        // 两次独立调用 = undo 栈恰 +2（mergeKey 调用末闭合，不跨调用残留合并会话）
+        expect(session.store.history.length - stepsBefore, '两次调用各成一步').toBe(2)
+
+        // undo 工具一次只回退第二次调用：姓名字号还原、标题字体保持新值
+        await mock.registered.get('undo')!.execute({}, callContext())
+        expect((session.store.doc!.layers[2] as { fontSize: number }).fontSize).toBe(20)
+        expect((session.store.doc!.layers[1] as { font: string }).font).toBe('思源黑体')
+
+        // 再撤一次回退第一次调用
+        await mock.registered.get('undo')!.execute({}, callContext())
+        expect((session.store.doc!.layers[1] as { font: string }).font).toBe('宋体')
+        expect(session.store.history.length).toBe(stepsBefore)
+        await handle.stop()
+    })
+
     it('selector 空匹配返回 0 层更新：undo 栈与文档指纹零变更（不产生空事务）', async () => {
         const { session, mock, handle } = await mountBatchSession()
         const fresh = await currentDocVersion(mock)

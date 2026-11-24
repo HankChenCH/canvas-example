@@ -791,7 +791,8 @@ function batchUpdateLayersDescriptor(session: EditorSession, getDocVersion: () =
                 layerFilterOf(selector as Record<string, unknown>),
             )
             if (matched.length === 0) {
-                // 空匹配 = 零写入：不进任何事务（undo 栈与 docVersion 保持不变）
+                // 空匹配 = 零写入：不进任何事务（undo 栈与 docVersion 保持不变）；
+                // 本调用未开启合并会话，无需 closeMerge
                 return writeResult({ updated: 0, paths: [], docVersion: getDocVersion() })
             }
             // 校验全过才进写（无部分写入）：逐命中层 × 逐条目查键面白名单 + 值域
@@ -817,6 +818,11 @@ function batchUpdateLayersDescriptor(session: EditorSession, getDocVersion: () =
                     session.updateSpec(entry.path, write.segments, write.value, { mergeKey: BATCH_MERGE_KEY })
                 }
             }
+            // 调用末闭合合并会话（0004 评审阻断修复，拖动/缩放 pointerup 同门）：内核
+            // 合并判据只看"栈顶步键相等"，不闭合则同键的下一次工具调用并进本步——
+            // 一次调用 = undo 栈恰一步的契约即破。键名实参只闭合本键的开放步；
+            // 全部写空转（无 patch）时无开放步，此调用为无操作，安全。
+            session.store.closeMerge(BATCH_MERGE_KEY)
             return writeResult({
                 updated: matched.length,
                 paths: matched.map((entry) => formatLayerAddress(entry.path)),
