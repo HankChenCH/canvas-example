@@ -1,5 +1,5 @@
-github.com/HankChenCH/go-canvas v1.7.0 h1:USH5WZBq6xvfOKdCscnK5/3PbPxWz43o6WjvGa/bPXw=
-github.com/HankChenCH/go-canvas v1.7.0/go.mod h1:mGvhfKWEgjm6cF6UMtRuBpFQpRLEVDMCUt0vrQwEIQ0=
+github.com/HankChenCH/go-canvas v1.10.0 h1:4pGwlsqkqs/qyqnSGYjcZFr/0aZrybDL823QgkWss+A=
+github.com/HankChenCH/go-canvas v1.10.0/go.mod h1:mGvhfKWEgjm6cF6UMtRuBpFQpRLEVDMCUt0vrQwEIQ0=
 github.com/HankChenCH/go-canvas/image-renderer v1.2.0 h1:PcW1k0y2ZrKc2H2bVKZSY7OuLvtRwMT69rradTuMM8s=
 github.com/HankChenCH/go-canvas/image-renderer v1.2.0/go.mod h1:qecR9ZIM6NhukZ4P9jQYgkWfLbJIfNWwkrlg63U/pgU=
 github.com/HankChenCH/go-canvas/pdf-renderer v1.1.0 h1:GhvdnEb0qQzZSPA099w2Tv17jvMyjApNtVL3SN8pZlg=

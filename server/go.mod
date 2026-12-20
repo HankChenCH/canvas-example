@@ -3,7 +3,7 @@ module example/server
 go 1.26.0
 
 require (
-	github.com/HankChenCH/go-canvas v1.7.0
+	github.com/HankChenCH/go-canvas v1.10.0
 	github.com/HankChenCH/go-canvas/image-renderer v1.2.0
 	github.com/HankChenCH/go-canvas/pdf-renderer v1.1.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
