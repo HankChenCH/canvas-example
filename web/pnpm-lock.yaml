@@ -21,8 +21,8 @@ importers:
         specifier: ^2.2.0
         version: 2.2.3
       '@hankchen/canvas-editor-vue':
-        specifier: ^2.2.0
-        version: 2.2.0(vue@3.5.44(typescript@5.9.3))
+        specifier: ^2.2.3
+        version: 2.2.3(vue@3.5.44(typescript@5.9.3))
       '@vueuse/core':
         specifier: ^15.0.0
         version: 15.0.0(vue@3.5.44(typescript@5.9.3))
@@ -160,8 +160,8 @@ packages:
   '@hankchen/canvas-browser-renderer@3.0.0':
     resolution: {integrity: sha512-nfi/HNdryT9p+7ukjvhSpuyYJxmJ41RCJrG8rTEhzXVv5Aafc9Prm6t9hkjr+e2B7PoIhjX7mdX64lI8WujYOg==}
 
-  '@hankchen/canvas-editor-vue@2.2.0':
-    resolution: {integrity: sha512-dZp3mJ7YHMsAvJVk0ZZlVTQSumWVYddfdlutki9NUuMg2d0BCUL1Qxxcvqi11IB/6+f2vVRqZfwN/ftJOfx/XQ==}
+  '@hankchen/canvas-editor-vue@2.2.3':
+    resolution: {integrity: sha512-2Ea8xwcV+HrjG3ad1aD/3SU/LwIStYq/bruXlDpu1L59hXjvz3qQ3PNybLdPH4oLVGj/50qMuf4CvUspIUrK4w==}
     peerDependencies:
       vue: ^3.5.0
 
@@ -1320,7 +1320,7 @@ snapshots:
       '@hankchen/canvas': 2.1.0
       qrcode: 1.5.4
 
-  '@hankchen/canvas-editor-vue@2.2.0(vue@3.5.44(typescript@5.9.3))':
+  '@hankchen/canvas-editor-vue@2.2.3(vue@3.5.44(typescript@5.9.3))':
     dependencies:
       '@hankchen/canvas-editor': 2.2.3
       '@lucide/vue': 1.59.0(vue@3.5.44(typescript@5.9.3))
