@@ -12,8 +12,8 @@
         "typecheck": "vue-tsc --noEmit -p tsconfig.json"
     },
     "dependencies": {
-        "@hankchen/canvas": "^2.1.0",
-        "@hankchen/canvas-browser-renderer": "^2.2.0",
+        "@hankchen/canvas": "^2.2.0",
+        "@hankchen/canvas-browser-renderer": "^3.0.0",
         "@hankchen/canvas-editor": "^2.2.0",
         "@hankchen/canvas-editor-vue": "^2.2.0",
         "@vueuse/core": "^15.0.0",
