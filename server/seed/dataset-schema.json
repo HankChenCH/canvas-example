@@ -17,7 +17,20 @@
         "certNo": { "type": "string", "description": "证书编号" },
         "issuedAt": { "type": "string", "description": "颁发日期（YYYY-MM-DD）" },
         "photo": { "$ref": "#/definitions/imageUrl", "description": "学员照片（本地 assets/u/ 相对路径）" },
-        "verifyUrl": { "type": "string", "description": "验证二维码内容 URL" }
+        "verifyUrl": { "type": "string", "description": "验证二维码内容 URL" },
+        "courseCode": { "type": "string", "description": "课程代码（小写 slug，供 upper 类字段变换演示）" },
+        "courseModules": {
+          "type": "array",
+          "description": "课程模块列表（对象数组，供 join 取列拼接与 count 计数演示）",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string", "description": "模块名称" },
+              "hours": { "type": "integer", "description": "学时" }
+            },
+            "required": ["name", "hours"]
+          }
+        }
       },
       "required": ["name", "course", "certNo", "issuedAt", "photo", "verifyUrl"]
     }
