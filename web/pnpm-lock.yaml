@@ -12,17 +12,17 @@ importers:
   .:
     dependencies:
       '@hankchen/canvas':
-        specifier: ^2.1.0
-        version: 2.1.0
-      '@hankchen/canvas-browser-renderer':
         specifier: ^2.2.0
         version: 2.2.0
+      '@hankchen/canvas-browser-renderer':
+        specifier: ^3.0.0
+        version: 3.0.0
       '@hankchen/canvas-editor':
         specifier: ^2.2.0
-        version: 2.2.0
+        version: 2.2.3
       '@hankchen/canvas-editor-vue':
-        specifier: ^2.2.0
-        version: 2.2.0(vue@3.5.44(typescript@5.9.3))
+        specifier: ^2.2.3
+        version: 2.2.3(vue@3.5.44(typescript@5.9.3))
       '@vueuse/core':
         specifier: ^15.0.0
         version: 15.0.0(vue@3.5.44(typescript@5.9.3))
@@ -157,19 +157,22 @@ packages:
       '@noble/hashes':
         optional: true
 
-  '@hankchen/canvas-browser-renderer@2.2.0':
-    resolution: {integrity: sha512-o/u2p8Q45MhpgllNQcxjN+VwREptgdO8GdDSNDDuBLdRRWbxyDgf4sGbdlwTezaQ2rrc8gKKDgfFN9P6Kdrv4A==}
+  '@hankchen/canvas-browser-renderer@3.0.0':
+    resolution: {integrity: sha512-nfi/HNdryT9p+7ukjvhSpuyYJxmJ41RCJrG8rTEhzXVv5Aafc9Prm6t9hkjr+e2B7PoIhjX7mdX64lI8WujYOg==}
 
-  '@hankchen/canvas-editor-vue@2.2.0':
-    resolution: {integrity: sha512-dZp3mJ7YHMsAvJVk0ZZlVTQSumWVYddfdlutki9NUuMg2d0BCUL1Qxxcvqi11IB/6+f2vVRqZfwN/ftJOfx/XQ==}
+  '@hankchen/canvas-editor-vue@2.2.3':
+    resolution: {integrity: sha512-2Ea8xwcV+HrjG3ad1aD/3SU/LwIStYq/bruXlDpu1L59hXjvz3qQ3PNybLdPH4oLVGj/50qMuf4CvUspIUrK4w==}
     peerDependencies:
       vue: ^3.5.0
 
-  '@hankchen/canvas-editor@2.2.0':
-    resolution: {integrity: sha512-wEFf9l+pK0DtgUmJNCoMexTLomf2nPGeKV2m7EIpHVuMFyfnBCIs/pU00eESrn3jJF+fQPOhJzMk1cGMJ7qoMg==}
+  '@hankchen/canvas-editor@2.2.3':
+    resolution: {integrity: sha512-MCbKzjyLnKm59UyAOUjrcvnAr0trcJmKKYABUfb+6RWgGQakfNm95kooURn8q2+3fNcXiRXVCfexSPxSonD7SA==}
 
   '@hankchen/canvas@2.1.0':
     resolution: {integrity: sha512-piA63g8NBl1MLPxoY9yZITTd8pIhWuDUqyQ3uTVdLuc/DRBmLRxqltWuWF1d4HAvuNW/VCo80OGShIL1DdZVqA==}
+
+  '@hankchen/canvas@2.2.0':
+    resolution: {integrity: sha512-0lgI1WTzmz8GuCW81jgFWJZhxxBHLcU07NKYKSum2OkFv1JU9e2C6gz4gJjEqBkQc2NAYvZyKIYQ/30x+W+VPQ==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -1312,24 +1315,26 @@ snapshots:
 
   '@exodus/bytes@1.16.0': {}
 
-  '@hankchen/canvas-browser-renderer@2.2.0':
+  '@hankchen/canvas-browser-renderer@3.0.0':
     dependencies:
       '@hankchen/canvas': 2.1.0
       qrcode: 1.5.4
 
-  '@hankchen/canvas-editor-vue@2.2.0(vue@3.5.44(typescript@5.9.3))':
+  '@hankchen/canvas-editor-vue@2.2.3(vue@3.5.44(typescript@5.9.3))':
     dependencies:
-      '@hankchen/canvas-editor': 2.2.0
+      '@hankchen/canvas-editor': 2.2.3
       '@lucide/vue': 1.59.0(vue@3.5.44(typescript@5.9.3))
       vue: 3.5.44(typescript@5.9.3)
 
-  '@hankchen/canvas-editor@2.2.0':
+  '@hankchen/canvas-editor@2.2.3':
     dependencies:
-      '@hankchen/canvas': 2.1.0
-      '@hankchen/canvas-browser-renderer': 2.2.0
+      '@hankchen/canvas': 2.2.0
+      '@hankchen/canvas-browser-renderer': 3.0.0
       immer: 11.1.21
 
   '@hankchen/canvas@2.1.0': {}
+
+  '@hankchen/canvas@2.2.0': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

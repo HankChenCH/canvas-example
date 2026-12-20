@@ -675,6 +675,150 @@
             "valueType": "StaticValue",
             "value": "assets/u/watermark-tile.png"
           }
+        },
+        {
+          "type": "TextLayer",
+          "name": "演示 · 学员名单拼接",
+          "priority": 70,
+          "spec": {
+            "shape": {
+              "width": 714,
+              "height": 26,
+              "autoWidth": false,
+              "autoHeight": false,
+              "lineHeight": 1,
+              "padding": {
+                "top": 0,
+                "bottom": 0,
+                "left": 0,
+                "right": 0
+              },
+              "border": {
+                "top": null,
+                "bottom": null,
+                "left": null,
+                "right": null
+              },
+              "backgroundColor": null
+            },
+            "align": {
+              "horizontal": "left",
+              "vertical": "center"
+            },
+            "position": {
+              "x": 40,
+              "y": 994,
+              "position": "top-left"
+            },
+            "fontFamily": {
+              "font": "assets/fonts/NotoSansSC-Regular.ttf",
+              "fontSize": 13,
+              "fontColor": "#33475b",
+              "angle": 0,
+              "autowrap": false
+            }
+          },
+          "data": {
+            "valueType": "ExpressionValue",
+            "expression": "本期学员名单：{{join(certificates, 'name', '、')}}",
+            "value": "本期学员名单：{{join(certificates, 'name', '、')}}"
+          }
+        },
+        {
+          "type": "TextLayer",
+          "name": "演示 · 批次计数",
+          "priority": 70,
+          "spec": {
+            "shape": {
+              "width": 714,
+              "height": 26,
+              "autoWidth": false,
+              "autoHeight": false,
+              "lineHeight": 1,
+              "padding": {
+                "top": 0,
+                "bottom": 0,
+                "left": 0,
+                "right": 0
+              },
+              "border": {
+                "top": null,
+                "bottom": null,
+                "left": null,
+                "right": null
+              },
+              "backgroundColor": null
+            },
+            "align": {
+              "horizontal": "left",
+              "vertical": "center"
+            },
+            "position": {
+              "x": 40,
+              "y": 1026,
+              "position": "top-left"
+            },
+            "fontFamily": {
+              "font": "assets/fonts/NotoSansSC-Regular.ttf",
+              "fontSize": 13,
+              "fontColor": "#33475b",
+              "angle": 0,
+              "autowrap": false
+            }
+          },
+          "data": {
+            "valueType": "ExpressionValue",
+            "expression": "批次统计：{{count(certificates)}} 份证书 · 首份含 {{count(certificates.0.courseModules)}} 个课程模块",
+            "value": "批次统计：{{count(certificates)}} 份证书 · 首份含 {{count(certificates.0.courseModules)}} 个课程模块"
+          }
+        },
+        {
+          "type": "TextLayer",
+          "name": "演示 · 课程代码变换",
+          "priority": 70,
+          "spec": {
+            "shape": {
+              "width": 714,
+              "height": 26,
+              "autoWidth": false,
+              "autoHeight": false,
+              "lineHeight": 1,
+              "padding": {
+                "top": 0,
+                "bottom": 0,
+                "left": 0,
+                "right": 0
+              },
+              "border": {
+                "top": null,
+                "bottom": null,
+                "left": null,
+                "right": null
+              },
+              "backgroundColor": null
+            },
+            "align": {
+              "horizontal": "left",
+              "vertical": "center"
+            },
+            "position": {
+              "x": 40,
+              "y": 1058,
+              "position": "top-left"
+            },
+            "fontFamily": {
+              "font": "assets/fonts/NotoSansSC-Regular.ttf",
+              "fontSize": 13,
+              "fontColor": "#33475b",
+              "angle": 0,
+              "autowrap": false
+            }
+          },
+          "data": {
+            "valueType": "ExpressionValue",
+            "expression": "课程代码：{{upper(certificates.0.courseCode)}}",
+            "value": "课程代码：{{upper(certificates.0.courseCode)}}"
+          }
         }
       ]
     },

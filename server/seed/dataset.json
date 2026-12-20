@@ -17,7 +17,22 @@
       "certNo": "HC-2026-0817",
       "issuedAt": "2026-08-17",
       "photo": "assets/u/banner-photo.png",
-      "verifyUrl": "https://verify.hankchen.example/c/HC-2026-0817"
+      "verifyUrl": "https://verify.hankchen.example/c/HC-2026-0817",
+      "courseCode": "cld-arch-2026",
+      "courseModules": [
+        {
+          "name": "云原生基座与容器编排",
+          "hours": 16
+        },
+        {
+          "name": "高可用架构设计",
+          "hours": 12
+        },
+        {
+          "name": "云上成本治理",
+          "hours": 8
+        }
+      ]
     },
     {
       "name": "沈亦舟",
@@ -25,7 +40,18 @@
       "certNo": "HC-2026-0818",
       "issuedAt": "2026-08-17",
       "photo": "assets/u/student-2.png",
-      "verifyUrl": "https://verify.hankchen.example/c/HC-2026-0818"
+      "verifyUrl": "https://verify.hankchen.example/c/HC-2026-0818",
+      "courseCode": "llm-camp-2026",
+      "courseModules": [
+        {
+          "name": "Prompt 工程与上下文设计",
+          "hours": 14
+        },
+        {
+          "name": "RAG 检索增强实战",
+          "hours": 18
+        }
+      ]
     },
     {
       "name": "顾清晏",
@@ -33,7 +59,18 @@
       "certNo": "HC-2026-0819",
       "issuedAt": "2026-08-17",
       "photo": "assets/u/student-3.png",
-      "verifyUrl": "https://verify.hankchen.example/c/HC-2026-0819"
+      "verifyUrl": "https://verify.hankchen.example/c/HC-2026-0819",
+      "courseCode": "data-eng-2026",
+      "courseModules": [
+        {
+          "name": "流式管道与窗口计算",
+          "hours": 20
+        },
+        {
+          "name": "湖仓一体建模",
+          "hours": 16
+        }
+      ]
     },
     {
       "name": "苏念安",
@@ -41,7 +78,18 @@
       "certNo": "HC-2026-0820",
       "issuedAt": "2026-08-17",
       "photo": "assets/u/student-4.png",
-      "verifyUrl": "https://verify.hankchen.example/c/HC-2026-0820"
+      "verifyUrl": "https://verify.hankchen.example/c/HC-2026-0820",
+      "courseCode": "cloud-sec-2026",
+      "courseModules": [
+        {
+          "name": "零信任网络与策略即代码",
+          "hours": 18
+        },
+        {
+          "name": "云上取证与应急响应",
+          "hours": 10
+        }
+      ]
     },
     {
       "name": "陆知行",
@@ -49,7 +97,18 @@
       "certNo": "HC-2026-0821",
       "issuedAt": "2026-08-17",
       "photo": "assets/u/student-5.png",
-      "verifyUrl": "https://verify.hankchen.example/c/HC-2026-0821"
+      "verifyUrl": "https://verify.hankchen.example/c/HC-2026-0821",
+      "courseCode": "fe-perf-2026",
+      "courseModules": [
+        {
+          "name": "构建链路与产物优化",
+          "hours": 12
+        },
+        {
+          "name": "渲染性能与体验度量",
+          "hours": 14
+        }
+      ]
     }
   ]
 }
